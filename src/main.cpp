@@ -608,7 +608,7 @@ static void NavIcon(Graphics& g,int i,float x,float y,Color col){
 static void DrawMouse(Graphics& g,float cx,float cy,float w,float h,bool markers=false){
     GraphicsPath halo; halo.AddEllipse(cx-w*1.15f,cy-h*0.68f,w*2.3f,h*1.36f);
     PathGradientBrush hb(&halo);
-    hb.SetCenterColor(Color(90,120,101,202)); hb.SetSurroundColors((Color[]){Color(0,67,62,112)},(INT[]){1});
+    hb.SetCenterColor(Color(90,120,101,202)); Color hs[]={Color(0,67,62,112)}; INT hn=1; hb.SetSurroundColors(hs,&hn);
     g.FillPath(&hb,&halo);
     float x=cx-w/2, y=cy-h/2;
     auto* body=RoundRect(x,y,w,h,w*0.52f);
@@ -623,15 +623,15 @@ static void DrawMouse(Graphics& g,float cx,float cy,float w,float h,bool markers
     // faixa RGB
     if(g_rgbRef!=2){
         LinearGradientBrush rgb(PointF(x,0),PointF(x+w,0),Color(255,104,224,229),Color(255,255,200,132));
-        rgb.SetInterpolationColors((Color[]){Color(255,104,224,229),Color(255,136,169,255),
-            Color(255,167,149,255),Color(255,255,200,132)},(REAL[]){0,0.33f,0.65f,1},4);
+        Color rc[]={Color(255,104,224,229),Color(255,136,169,255),Color(255,167,149,255),Color(255,255,200,132)};
+        REAL rp2[]={0,0.33f,0.65f,1}; rgb.SetInterpolationColors(rc,rp2,4);
         float ry=y+h*0.80f;
         GraphicsPath strip; strip.AddArc(x+6,ry,w-12,h*0.34f,15,150);
         Pen rp(&rgb,5); rp.SetLineCap(LineCapRound,LineCapRound,DashCapRound);
         g.DrawPath(&rp,&strip);
         GraphicsPath glow; glow.AddEllipse(cx-w*0.42f,ry-6,w*0.84f,44.0f);
         PathGradientBrush gb(&glow);
-        gb.SetCenterColor(Color(70,167,149,255)); gb.SetSurroundColors((Color[]){Color(0,167,149,255)},(INT[]){1});
+        gb.SetCenterColor(Color(70,167,149,255)); Color gs[]={Color(0,167,149,255)}; INT gn=1; gb.SetSurroundColors(gs,&gn);
         g.FillPath(&gb,&glow);
     }
     g.SetClip(&old);
@@ -653,7 +653,7 @@ static void DrawMouse(Graphics& g,float cx,float cy,float w,float h,bool markers
             GraphicsPath gh; gh.AddEllipse(x-36.0f,by-16.0f,62.0f,h*0.15f+32);
             PathGradientBrush gb(&gh);
             gb.SetCenterColor(Color((int)(130*glow),184,167,255));
-            gb.SetSurroundColors((Color[]){Color(0,184,167,255)},(INT[]){1});
+            Color gs2[]={Color(0,184,167,255)}; INT gn2=1; gb.SetSurroundColors(gs2,&gn2);
             g.FillPath(&gb,&gh);
         }
         float bw2=9+glow*5;
@@ -839,7 +839,7 @@ static void PaintMain(Graphics& g,float W,float H){
             float kr=(g_dragSens||g_hover==H_SENS*100)?12.0f:10.0f;
             if(g_dragSens){ GraphicsPath gh; gh.AddEllipse(bx+bw*frac-24,by-21,48.0f,48.0f);
                 PathGradientBrush gb(&gh); gb.SetCenterColor(Color(110,184,167,255));
-                gb.SetSurroundColors((Color[]){Color(0,184,167,255)},(INT[]){1}); g.FillPath(&gb,&gh); }
+                Color gs2[]={Color(0,184,167,255)}; INT gn2=1; gb.SetSurroundColors(gs2,&gn2); g.FillPath(&gb,&gh); }
             auto* knob=RoundRect(bx+bw*frac-kr,by+3-kr,kr*2,kr*2,kr);
             SolidBrush kb(CText()); g.FillPath(&kb,knob); delete knob;
             AddHit(bx,by-14,bw,34,H_SENS);
