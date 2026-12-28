@@ -1,4 +1,4 @@
-// Velkyns Mouse 1.1.1 - configurador autoral para o Knup KP-MU021
+// Velkyns Mouse 2.0.0 - configurador autoral para o Knup KP-MU021
 // C++ nativo Win32 + GDI+. DPI/RGB do mouse sao físicos (botão do mouse);
 // este app cuida de perfis por programa, botões laterais, macros,
 // sensibilidade fina e rodinha. Sem NSIS, sem framework pesado.
@@ -30,7 +30,7 @@ static void DarkTitle(HWND h){
 #include <atomic>
 using namespace Gdiplus;
 
-static const wchar_t* VERSION = L"1.1.1";
+static const wchar_t* VERSION = L"2.0.0";
 static const wchar_t* UPDATE_API = L"api.github.com";
 static const wchar_t* UPDATE_PATH = L"/repos/eVelkyns/velkyns-mouse/releases/latest";
 
@@ -58,7 +58,9 @@ static const wchar_t* WHEEL_MODES[] = {L"Trocar de arma (padrão)",L"Volume",L"Z
 static std::vector<Profile> g_profiles;
 static int g_active = 0;           // perfil aplicado agora
 static int g_selected = 0;         // perfil aberto na tela
-static int g_page = 0;             // 0 Perfis 1 Botões 2 Macros 3 Sensibilidade 4 Rodinha 5 Ajustes
+static int g_page = 0;             // 0 Visão geral 1 Sensibilidade 2 Botões 3 Iluminação 4 Perfis 5 Configurações
+static int g_dpiRef = 2;           // nível de DPI de referência visual (1600)
+static int g_rgbRef = 0;           // efeito RGB de referência visual
 static bool g_autoProfile = true;
 static int g_updateMode = 1;       // 0 desligado 1 só avisar 2 automático
 static std::wstring g_updateMsg; // so a thread da interface escreve/le
@@ -150,7 +152,7 @@ static void SaveConfig(){
     CreateDirectoryW(ConfigDir().c_str(),nullptr);
     std::wstring s=L"{\n  \"version\": 1,\n  \"autoProfile\": ";
     s+= g_autoProfile?L"true":L"false";
-    s+=L",\n  \"updateMode\": "+std::to_wstring(g_updateMode)+L",\n  \"active\": "+std::to_wstring(g_active)+L",\n  \"profiles\": [\n";
+    s+=L",\n  \"updateMode\": "+std::to_wstring(g_updateMode)+L",\n  \"dpiRef\": "+std::to_wstring(g_dpiRef)+L",\n  \"rgbRef\": "+std::to_wstring(g_rgbRef)+L",\n  \"active\": "+std::to_wstring(g_active)+L",\n  \"profiles\": [\n";
     for(size_t i=0;i<g_profiles.size();i++){
         auto&p=g_profiles[i];
         s+=L"    {\"name\": \""+JsonEsc(p.name)+L"\", \"process\": \""+JsonEsc(p.process)+
@@ -174,6 +176,8 @@ static void LoadConfig(){
     if(t.empty()) return;
     g_autoProfile = t.find(L"\"autoProfile\": false")==std::wstring::npos;
     g_updateMode = JsonInt(t,L"updateMode",1);
+    g_dpiRef = std::clamp(JsonInt(t,L"dpiRef",2),0,5);
+    g_rgbRef = std::clamp(JsonInt(t,L"rgbRef",0),0,2);
     // perfis: cada bloco {...} dentro de "profiles"
     size_t pp=t.find(L"\"profiles\""); if(pp==std::wstring::npos) return;
     std::vector<Profile> list;
@@ -338,7 +342,7 @@ static bool HttpGetUrl(const std::wstring& url,std::string& out,HttpErr& err){
     for(int hop=0;hop<6;hop++){
         std::wstring host,path;
         if(!SplitUrl(cur,host,path)){ err=HttpErr::Resposta; return false; }
-        HINTERNET s=WinHttpOpen(L"VelkynsMouse/1.1.1",WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY,
+        HINTERNET s=WinHttpOpen(L"VelkynsMouse/2.0.0",WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY,
             WINHTTP_NO_PROXY_NAME,WINHTTP_NO_PROXY_BYPASS,0);
         if(!s){ err=HttpErr::Conexao; return false; }
         WinHttpSetTimeouts(s,5000,5000,10000,15000);
@@ -352,7 +356,7 @@ static bool HttpGetUrl(const std::wstring& url,std::string& out,HttpErr& err){
                 // enxergar o destino final (github.com -> CDN de download).
                 DWORD policy=WINHTTP_OPTION_REDIRECT_POLICY_NEVER;
                 WinHttpSetOption(r,WINHTTP_OPTION_REDIRECT_POLICY,&policy,sizeof(policy));
-                const wchar_t* hdr=L"Accept: application/vnd.github+json\r\nUser-Agent: VelkynsMouse/1.1.1\r\n";
+                const wchar_t* hdr=L"Accept: application/vnd.github+json\r\nUser-Agent: VelkynsMouse/2.0.0\r\n";
                 if(WinHttpSendRequest(r,hdr,(DWORD)-1,nullptr,0,0,0)&&WinHttpReceiveResponse(r,nullptr)){
                     DWORD status=0,sz=sizeof(status);
                     WinHttpQueryHeaders(r,WINHTTP_QUERY_STATUS_CODE|WINHTTP_QUERY_FLAG_NUMBER,
@@ -491,7 +495,7 @@ static void CheckUpdate(bool manual){
     }).detach();
 }
 
-// ---------- desenho ----------
+// ---------- desenho (referência 2.0: central com navegação lateral) ----------
 static GraphicsPath* RoundRect(float x,float y,float w,float h,float r){
     auto* p=new GraphicsPath(); r=std::min(r,std::min(w,h)/2);
     p->AddArc(x,y,r*2,r*2,180,90); p->AddArc(x+w-r*2,y,r*2,r*2,270,90);
@@ -513,7 +517,7 @@ static void AddHit(float x,float y,float w,float h,int id,int arg=0){ g_hits.pus
 
 // ids de clique
 enum { H_NAV=1,H_PROFILE,H_SIDE1,H_SIDE2,H_MACRO,H_SENS,H_WHEEL,H_NEW,H_DEL,H_PROCESS,
-       H_AUTOPROF,H_AUTOSTART,H_UPDMODE,H_CHECKNOW,H_MACROEDIT,H_MACRONAME };
+       H_AUTOPROF,H_AUTOSTART,H_UPDMODE,H_CHECKNOW,H_MACROEDIT,H_MACRONAME,H_DPI,H_RGB,H_GOTO };
 
 static bool AutostartOn(){
     HKEY k; bool on=false;
@@ -532,278 +536,447 @@ static void SetAutostart(bool on){
     RegCloseKey(k);
 }
 
-static void DrawMouse(Graphics& g,float cx,float cy,float w,float h){
-    // halo violeta contido
-    GraphicsPath halo; halo.AddEllipse(cx-w*1.25f,cy-h*0.72f,w*2.5f,h*1.44f);
+// paleta da referência
+static Color CBg(int a=255){ return Color(a,16,17,22); }        // #101116
+static Color CNav(int a=255){ return Color(a,22,23,31); }       // #16171F
+static Color CSurf(int a=255){ return Color(a,27,29,39); }      // #1B1D27
+static Color CElev(int a=255){ return Color(a,36,38,51); }      // #242633
+static Color CLine(int a=255){ return Color(a,50,53,68); }      // #323544
+static Color CLav(int a=255){ return Color(a,184,167,255); }    // #B8A7FF
+static Color CText(int a=255){ return Color(a,243,242,248); }   // #F3F2F8
+static Color CSub(int a=255){ return Color(a,173,176,196); }    // #ADB0C4
+static Color CDim(int a=255){ return Color(a,130,134,156); }    // #82869C
+static Color CSelBg(int a=255){ return Color(a,48,42,72); }     // #302A48
+
+static float g_sensBarX=0, g_sensBarW=100; // geometria do slider p/ clique
+static const wchar_t* NAV[]={L"Visão geral",L"Sensibilidade",L"Botões",L"Iluminação",L"Perfis",L"Configurações"};
+static const int DPI_LEVELS[]={400,800,1600,2400,4800,7200};
+static const wchar_t* DPI_LABELS[]={L"400",L"800",L"1.600",L"2.400",L"4.800",L"7.200"};
+static const wchar_t* RGB_EFFECTS[]={L"Ciclo RGB",L"Cor fixa",L"Desligado"};
+
+static void Panel(Graphics& g,float x,float y,float w,float h,bool hero=false){
+    auto* p=RoundRect(x,y,w,h,16);
+    if(hero){
+        LinearGradientBrush hb(PointF(x,y),PointF(x+w,y+h),Color(255,39,36,60),CSurf());
+        g.FillPath(&hb,p);
+    } else { SolidBrush fb(CSurf()); g.FillPath(&fb,p); }
+    Pen edge(CLine(),1); g.DrawPath(&edge,p); delete p;
+}
+static void Chip(Graphics& g,float x,float y,float w,const std::wstring& t,bool sel,int hitId,int arg){
+    float hov=(g_hover==hitId*100+arg)?g_hoverAmt:0;
+    auto* p=RoundRect(x,y,w,38,10);
+    SolidBrush fb(sel?CSelBg():Mix(CElev(),CSelBg(),hov*0.6f)); g.FillPath(&fb,p);
+    Pen edge(sel?CLav():Mix(CLine(),CLav(),hov),sel?1.6f:1.0f); g.DrawPath(&edge,p); delete p;
+    DrawText(g,t,14,sel?FontStyleBold:FontStyleRegular,sel?CText():CSub(),
+             RectF(x,y+9,w,20),StringAlignmentCenter);
+    AddHit(x,y,w,38,hitId,arg);
+}
+static void ActionBtn(Graphics& g,float x,float y,float w,const std::wstring& t,int hitId,int arg,bool primary=false){
+    float hov=(g_hover==hitId*100+arg)?g_hoverAmt:0;
+    float prs=(g_press==hitId*100+arg)?g_pressAmt:0;
+    auto* p=RoundRect(x,y,w,40,10);
+    SolidBrush fb(primary?Mix(Color(255,52,43,89),CSelBg(),hov):Mix(CElev(),CSelBg(),hov*0.7f+prs*0.3f));
+    g.FillPath(&fb,p);
+    Pen edge(Mix(CLine(),CLav(),std::max(hov,primary?0.7f:0.0f)),1); g.DrawPath(&edge,p); delete p;
+    DrawText(g,t,14,FontStyleBold,primary?CLav():CText(),RectF(x,y+10,w,20),StringAlignmentCenter);
+    AddHit(x,y,w,40,hitId,arg);
+}
+static void NavIcon(Graphics& g,int i,float x,float y,Color col){
+    Pen pen(col,1.7f); pen.SetLineCap(LineCapRound,LineCapRound,DashCapRound);
+    pen.SetLineJoin(LineJoinRound);
+    float s=20.0f/24.0f;
+    auto P=[&](float px,float py){ return PointF(x+px*s,y+py*s); };
+    if(i==0){ PointF pts[]={P(3,10),P(12,3),P(21,10),P(21,20),P(3,20)}; g.DrawPolygon(&pen,pts,5);
+        g.DrawLine(&pen,P(9,20),P(9,13)); g.DrawLine(&pen,P(9,13),P(15,13)); g.DrawLine(&pen,P(15,13),P(15,20)); }
+    else if(i==1){ g.DrawEllipse(&pen,x+6*s,y+6*s,12*s,12*s);
+        g.DrawLine(&pen,P(12,2),P(12,6)); g.DrawLine(&pen,P(12,18),P(12,22));
+        g.DrawLine(&pen,P(2,12),P(6,12)); g.DrawLine(&pen,P(18,12),P(22,12)); }
+    else if(i==2){ GraphicsPath gp; gp.AddArc(x+4*s,y+2*s,16*s,16*s,180,180);
+        gp.AddLine(P(20,10),P(20,15)); gp.AddArc(x+4*s,y+6*s,16*s,16*s,0,180); gp.AddLine(P(4,15),P(4,10));
+        g.DrawPath(&pen,&gp); g.DrawLine(&pen,P(12,2),P(12,10)); g.DrawLine(&pen,P(4,11),P(20,11)); }
+    else if(i==3){ PointF pts[]={P(12,2),P(4,13),P(11,13),P(10,22),P(20,9),P(12,9)}; g.DrawPolygon(&pen,pts,6); }
+    else if(i==4){ for(int k=0;k<3;k++){ float yy=3+k*4;
+        g.DrawLine(&pen,P(12,yy),P(2,yy+5)); g.DrawLine(&pen,P(12,yy),P(22,yy+5));
+        g.DrawLine(&pen,P(2,yy+5),P(12,yy+10)); g.DrawLine(&pen,P(22,yy+5),P(12,yy+10)); } }
+    else { g.DrawEllipse(&pen,x+8*s,y+8*s,8*s,8*s);
+        for(int k=0;k<6;k++){ double a=k*3.14159/3;
+            g.DrawLine(&pen,PointF(x+(12+5*cos(a))*s,y+(12+5*sin(a))*s),
+                            PointF(x+(12+9*cos(a))*s,y+(12+9*sin(a))*s)); } }
+}
+
+// ilustração técnica do mouse, brilho RGB concentrado nela
+static void DrawMouse(Graphics& g,float cx,float cy,float w,float h,bool markers=false){
+    GraphicsPath halo; halo.AddEllipse(cx-w*1.15f,cy-h*0.68f,w*2.3f,h*1.36f);
     PathGradientBrush hb(&halo);
-    hb.SetCenterColor(Color(52,109,40,217)); hb.SetSurroundColors((Color[]){Color(0,109,40,217)},(INT[]){1});
+    hb.SetCenterColor(Color(90,120,101,202)); hb.SetSurroundColors((Color[]){Color(0,67,62,112)},(INT[]){1});
     g.FillPath(&hb,&halo);
     float x=cx-w/2, y=cy-h/2;
     auto* body=RoundRect(x,y,w,h,w*0.52f);
-    LinearGradientBrush bg(PointF(x,y),PointF(x+w*0.4f,y+h),Color(255,58,52,80),Color(255,24,20,38));
+    LinearGradientBrush bg(PointF(x,y),PointF(x+w,y+h*0.8f),Color(255,98,102,121),Color(255,23,25,34));
     g.FillPath(&bg,body);
-    Pen edge(Color(255,112,100,148),1.8f); g.DrawPath(&edge,body);
-    auto* inner=RoundRect(x+7,y+7,w-14,h-14,w*0.48f);
-    Pen rim(Color(70,237,234,227),1.0f); g.DrawPath(&rim,inner); delete inner;
+    Pen edge(Color(255,96,100,120),1.6f); g.DrawPath(&edge,body);
+    // botões principais
+    GraphicsPath clip; clip.AddPath(body,FALSE);
+    Region old; g.GetClip(&old); g.SetClip(&clip);
+    LinearGradientBrush bb(PointF(x,y),PointF(x+w*0.8f,y+h*0.42f),Color(255,103,107,128),Color(255,40,44,58));
+    g.FillRectangle(&bb,x,y,w,h*0.40f);
+    // faixa RGB
+    if(g_rgbRef!=2){
+        LinearGradientBrush rgb(PointF(x,0),PointF(x+w,0),Color(255,104,224,229),Color(255,255,200,132));
+        rgb.SetInterpolationColors((Color[]){Color(255,104,224,229),Color(255,136,169,255),
+            Color(255,167,149,255),Color(255,255,200,132)},(REAL[]){0,0.33f,0.65f,1},4);
+        float ry=y+h*0.80f;
+        GraphicsPath strip; strip.AddArc(x+6,ry,w-12,h*0.34f,15,150);
+        Pen rp(&rgb,5); rp.SetLineCap(LineCapRound,LineCapRound,DashCapRound);
+        g.DrawPath(&rp,&strip);
+        GraphicsPath glow; glow.AddEllipse(cx-w*0.42f,ry-6,w*0.84f,44.0f);
+        PathGradientBrush gb(&glow);
+        gb.SetCenterColor(Color(70,167,149,255)); gb.SetSurroundColors((Color[]){Color(0,167,149,255)},(INT[]){1});
+        g.FillPath(&gb,&glow);
+    }
+    g.SetClip(&old);
+    Pen split(Color(255,80,84,104),1.4f);
+    g.DrawLine(&split,cx,y+3,cx,y+h*0.40f);
+    g.DrawLine(&split,x+8,y+h*0.40f,x+w-8,y+h*0.40f);
     delete body;
-    Pen split(Color(255,104,94,138),1.4f);
-    g.DrawLine(&split,cx,y+2,cx,y+h*0.40f);
-    // rodinha acesa (pulsa quando gira de verdade)
-    float wp=1+g_wheelGlow*0.35f;
-    auto* wheel=RoundRect(cx-w*0.045f*wp,y+h*0.15f,w*0.09f*wp,h*0.19f,w*0.045f*wp);
-    LinearGradientBrush wg(PointF(cx,y+h*0.15f),PointF(cx,y+h*0.34f),
-        Mix(Color(255,226,214,255),Color(255,255,255,255),g_wheelGlow),
-        Mix(Color(255,124,58,237),Color(255,183,166,245),g_wheelGlow));
+    // rodinha (pulsa ao girar de verdade)
+    float wp=1+g_wheelGlow*0.3f;
+    auto* wheel=RoundRect(cx-w*0.045f*wp,y+h*0.13f,w*0.09f*wp,h*0.17f,w*0.045f*wp);
+    LinearGradientBrush wg(PointF(cx,y+h*0.13f),PointF(cx,y+h*0.30f),
+        Mix(CLav(),CText(),g_wheelGlow),Color(255,120,101,202));
     g.FillPath(&wg,wheel); delete wheel;
-    // botões laterais
+    // botões laterais (acendem ao apertar o físico)
     for(int i=0;i<2;i++){
-        float by=y+h*(i==0?0.485f:0.705f);
+        float by=y+h*(i==0?0.47f:0.65f);
         float glow=g_sideGlow[i];
-        if(glow>0.01f){ // halo ao apertar o botao fisico
-            GraphicsPath gh; gh.AddEllipse(x-34.0f,by-16.0f,58.0f,h*0.18f+32);
+        if(glow>0.01f){
+            GraphicsPath gh; gh.AddEllipse(x-36.0f,by-16.0f,62.0f,h*0.15f+32);
             PathGradientBrush gb(&gh);
-            gb.SetCenterColor(Color((int)(120*glow),139,92,246));
-            gb.SetSurroundColors((Color[]){Color(0,139,92,246)},(INT[]){1});
+            gb.SetCenterColor(Color((int)(130*glow),184,167,255));
+            gb.SetSurroundColors((Color[]){Color(0,184,167,255)},(INT[]){1});
             g.FillPath(&gb,&gh);
         }
-        float bw2=8+glow*5;
-        auto* b=RoundRect(x-bw2+3,by-glow*3,bw2,h*0.18f+glow*6,4);
-        SolidBrush bb(Mix(i==0?Color(255,183,166,245):Color(255,104,94,138),
-                          Color(255,237,234,227),glow));
-        g.FillPath(&bb,b); delete b;
+        float bw2=9+glow*5;
+        auto* b=RoundRect(x-bw2+3,by-glow*3,bw2,h*0.15f+glow*6,4);
+        SolidBrush bb2(Mix(CLav(),CText(),glow)); g.FillPath(&bb2,b); delete b;
     }
-    // pedestal
-    LinearGradientBrush pg(PointF(cx-w*0.85f,0),PointF(cx+w*0.85f,0),Color(0,76,68,112),Color(0,76,68,112));
-    pg.SetInterpolationColors((Color[]){Color(0,76,68,112),Color(255,76,68,112),Color(0,76,68,112)},
-                             (REAL[]){0,0.5f,1},3);
-    Pen pl(&pg,1.2f);
-    g.DrawLine(&pl,cx-w*0.85f,cy+h/2+26,cx+w*0.85f,cy+h/2+26);
+    if(markers){
+        struct M{float px,py; const wchar_t* n;};
+        M ms[]={{-0.34f,-0.34f,L"1"},{0.34f,-0.34f,L"2"},{0,-0.24f,L"3"},
+                {-0.62f,0.02f,L"4"},{-0.62f,0.22f,L"5"},{0.30f,-0.10f,L"6"},{0.42f,0.30f,L"7"}};
+        for(auto&m:ms){
+            float mx=cx+m.px*w, my=cy+m.py*h;
+            auto* c=RoundRect(mx-13,my-13,26,26,13);
+            SolidBrush fb(CSelBg()); g.FillPath(&fb,c);
+            Pen ep(CLav(),1.4f); g.DrawPath(&ep,c); delete c;
+            DrawText(g,m.n,13,FontStyleBold,CText(),RectF(mx-13,my-9,26,18),StringAlignmentCenter);
+        }
+    }
 }
 
-static const wchar_t* NAV[]={L"Perfis",L"Botões",L"Macros",L"Sensibilidade",L"Rodinha",L"Ajustes"};
 static void Row(Graphics& g,float x,float y,float w,const std::wstring& small,const std::wstring& big,
-                const std::wstring& key,int hitId){
-    float hov=(g_hover==hitId*100)?g_hoverAmt:0;
-    float prs=(g_press==hitId*100)?g_pressAmt:0;
+                const std::wstring& key,int hitId,int arg=0,bool enabled=true){
+    float hov=enabled&&(g_hover==hitId*100+arg)?g_hoverAmt:0;
+    float prs=enabled&&(g_press==hitId*100+arg)?g_pressAmt:0;
     if(hov>0.01f||prs>0.01f){
-        auto* bg2=RoundRect(x-8,y+3,w+16,48,10);
-        SolidBrush fb(Color((int)(16*hov+34*prs),167,139,250));
+        auto* bg2=RoundRect(x-10,y+2,w+20,56,12);
+        SolidBrush fb(Color((int)(20*hov+40*prs),184,167,255));
         g.FillPath(&fb,bg2); delete bg2;
     }
-    Pen line(LineC(),1); g.DrawLine(&line,x,y+54,x+w,y+54);
-    DrawText(g,small,12,FontStyleRegular,Muted(),RectF(x,y+8,w-160,16));
-    DrawText(g,big,16,FontStyleBold,Bone(),RectF(x,y+26,w-160,22));
+    Pen line(CLine(),1); g.DrawLine(&line,x,y+60,x+w,y+60);
+    DrawText(g,small,13,FontStyleRegular,enabled?CSub():CDim(),RectF(x,y+9,w-170,18));
+    DrawText(g,big,16,FontStyleBold,enabled?CText():CDim(),RectF(x,y+30,w-170,22));
     if(!key.empty()){
         FontFamily ff(L"Segoe UI"); Font font(&ff,13,FontStyleRegular,UnitPixel);
         RectF meas; g.MeasureString(key.c_str(),-1,&font,RectF(0,0,400,30),&meas);
-        float kw=meas.Width+26;
-        auto* pill=RoundRect(x+w-kw,y+14,kw,30,8);
-        SolidBrush fill(Color(255,17,16,22)); g.FillPath(&fill,pill);
-        Pen edge(Mix(Color(255,51,45,68),Violet(),hov),1); g.DrawPath(&edge,pill); delete pill;
-        DrawText(g,key,13,FontStyleRegular,Color(255,216,212,202),RectF(x+w-kw,y+20,kw,20),StringAlignmentCenter);
+        float kw=meas.Width+28;
+        auto* pill=RoundRect(x+w-kw,y+15,kw,32,9);
+        SolidBrush fill(CElev()); g.FillPath(&fill,pill);
+        Pen edge(Mix(CLine(),CLav(),hov),1); g.DrawPath(&edge,pill); delete pill;
+        DrawText(g,key,13,FontStyleRegular,enabled?CText():CDim(),RectF(x+w-kw,y+22,kw,20),StringAlignmentCenter);
     }
-    if(hitId) AddHit(x,y,w,54,hitId);
+    if(hitId&&enabled) AddHit(x,y,w,60,hitId,arg);
 }
+
+static void PageHead(Graphics& g,float W,const wchar_t* title,const wchar_t* sub){
+    float cx=264;
+    DrawText(g,L"Velkyns Mouse",15,FontStyleRegular,CSub(),RectF(cx,32,150,20));
+    DrawText(g,L"/",15,FontStyleRegular,CDim(),RectF(cx+122,32,16,20));
+    DrawText(g,title,15,FontStyleBold,CText(),RectF(cx+141,32,220,20));
+    // selo Conectado
+    float bw=132,bx=W-36-bw;
+    auto* pill=RoundRect(bx,24,bw,34,17);
+    SolidBrush fb(CSurf()); g.FillPath(&fb,pill);
+    Pen ep(CLine(),1); g.DrawPath(&ep,pill); delete pill;
+    SolidBrush dot(Color(255,94,220,160)); g.FillEllipse(&dot,bx+16,36.0f,9.0f,9.0f);
+    DrawText(g,L"Conectado",14,FontStyleBold,CText(),RectF(bx+32,31,bw-36,20));
+    DrawText(g,title,36,FontStyleBold,CText(),RectF(cx,88,W-cx-36,46));
+    DrawText(g,sub,15,FontStyleRegular,CSub(),RectF(cx,140,W-cx-36,22));
+}
+
+static void DpiChips(Graphics& g,float x,float y,float w){
+    float gap=10, cw=(w-gap*5)/6;
+    for(int i=0;i<6;i++) Chip(g,x+i*(cw+gap),y,cw,DPI_LABELS[i],i==g_dpiRef,H_DPI,i);
+}
+
 static void PaintMain(Graphics& g,float W,float H){
     g_hits.clear();
-    SolidBrush bg(Color(255,9,9,11)); g.FillRectangle(&bg,0.0f,0.0f,W,H);
-    // topo
-    Pen line(LineC(),1); g.DrawLine(&line,0.0f,58.0f,W,58.0f);
-    DrawText(g,L"V E L K Y N \u01A7",15,FontStyleRegular,Bone(),RectF(26,20,300,24),StringAlignmentNear,true);
-    DrawText(g,L"\u25CF  Conectado \u00B7 Knup KP-MU021",12,FontStyleRegular,Muted(),RectF(W-326,22,300,20),StringAlignmentFar);
-    // lateral
-    float sideW=168;
-    g.DrawLine(&line,sideW,58.0f,sideW,H-52);
-    g_navPillTY=84+g_page*46;
+    SolidBrush bg(CBg()); g.FillRectangle(&bg,0.0f,0.0f,W,H);
+    // navegação lateral persistente (228 px)
+    SolidBrush nb(CNav()); g.FillRectangle(&nb,0.0f,0.0f,228.0f,H);
+    Pen line(CLine(),1); g.DrawLine(&line,228.0f,0.0f,228.0f,H);
+    { auto* logo=RoundRect(20,25,36,36,11);
+      SolidBrush lf(Color(255,52,43,89)); g.FillPath(&lf,logo); delete logo;
+      PointF v[]={PointF(27,37),PointF(38,52),PointF(49,37),PointF(43,37),PointF(38,45),PointF(33,37)};
+      SolidBrush vf(CLav()); g.FillPolygon(&vf,v,6); }
+    DrawText(g,L"Velkyns",23,FontStyleBold,CText(),RectF(66,25,150,28));
+    DrawText(g,L"Mouse",14,FontStyleRegular,CSub(),RectF(66,52,150,20));
+    g.DrawLine(&line,18,88,210,88);
+    DrawText(g,L"Navegação",12,FontStyleBold,CDim(),RectF(27,104,150,18));
+    g_navPillTY=136+g_page*48;
     if(g_navPillY<0) g_navPillY=g_navPillTY;
-    { auto* pill=RoundRect(14,g_navPillY,sideW-28,40,20);
-      SolidBrush fill(Bone()); g.FillPath(&fill,pill); delete pill; }
+    { auto* pill=RoundRect(12,g_navPillY,204,40,10);
+      SolidBrush fill(CSelBg()); g.FillPath(&fill,pill); delete pill;
+      auto* bar=RoundRect(12,g_navPillY+10,3,20,2);
+      SolidBrush bf(CLav()); g.FillPath(&bf,bar); delete bar; }
     for(int i=0;i<6;i++){
-        float y=84+i*46;
+        float y=136+i*48;
         float hov=(g_hover==H_NAV*100+i)?g_hoverAmt:0;
-        if(i!=g_page&&hov>0.01f){
-            auto* hb=RoundRect(14,y,sideW-28,40,20);
-            SolidBrush fb(Color((int)(22*hov),237,234,227)); g.FillPath(&fb,hb); delete hb;
+        float perto=std::max(0.0f,1-fabsf(g_navPillY-y)/48.0f);
+        if(perto<0.9f&&hov>0.01f){
+            auto* hb=RoundRect(12,y,204,40,10);
+            SolidBrush fb(Color((int)(26*hov),184,167,255)); g.FillPath(&fb,hb); delete hb;
         }
-        float perto=std::max(0.0f,1-fabsf(g_navPillY-y)/46.0f);
-        Color tc=Mix(Mix(Muted(),Bone(),hov),Color(255,9,9,11),perto);
-        DrawText(g,NAV[i],14,perto>0.5f?FontStyleBold:FontStyleRegular,tc,
-                 RectF(28+hov*3,y+10,sideW-50,22));
-        AddHit(14,y,sideW-28,40,H_NAV,i);
+        Color tc=Mix(Mix(CSub(),CText(),hov),CText(),perto);
+        NavIcon(g,i,27,y+10,Mix(CSub(),CLav(),perto));
+        DrawText(g,NAV[i],15,perto>0.5f?FontStyleBold:FontStyleRegular,tc,
+                 RectF(59+hov*3,y+10,150,22));
+        AddHit(12,y,204,40,H_NAV,i);
     }
-    DrawText(g,L"Agora jogando",12,FontStyleRegular,Muted(),RectF(26,H-152,sideW-40,18));
+    // bloco do dispositivo no rodapé da barra
+    float dy=H-132;
+    g.DrawLine(&line,18.0f,dy-16,210.0f,dy-16);
+    DrawText(g,L"Dispositivo",13,FontStyleRegular,CDim(),RectF(43,dy,160,18));
+    SolidBrush dot(Color(255,94,220,160)); g.FillEllipse(&dot,27.0f,dy+30,9.0f,9.0f);
+    DrawText(g,L"KNUP KP-MU021",15,FontStyleBold,CText(),RectF(27,dy+24,190,20));
+    DrawText(g,L"USB com fio",13,FontStyleRegular,CSub(),RectF(49,dy+48,160,18));
     std::wstring now=g_profiles.empty()?L"-":g_profiles[g_active].name;
-    DrawText(g,now,14,FontStyleBold,Bone(),RectF(26,H-132,sideW-40,20));
-    DrawText(g,L"perfil ativo",12,FontStyleRegular,Violet(),RectF(26,H-110,sideW-40,18));
-    // rodape
-    g.DrawLine(&line,0.0f,H-52,W,H-52);
-    std::wstring foot=std::wstring(L"Perfis automáticos ")+(g_autoProfile?L"ligados":L"desligados")+
-        L"      Precisão do ponteiro desligada      Inicia com o Windows "+(AutostartOn()?L"sim":L"não")+
-        L"      Versão "+VERSION;
-    DrawText(g,foot,12,FontStyleRegular,Muted(),RectF(26,H-36,W-52,20));
+    DrawText(g,L"Perfil ativo: "+now,12,FontStyleRegular,CLav(),RectF(27,dy+76,190,18));
 
     if(g_profiles.empty()) return;
     Profile& p=g_profiles[g_selected];
-    float cx=sideW+215, cy=58+(H-110)/2-16;
-    float panelX=sideW+430+(1-EaseOut(g_trans))*16, panelW=W-(sideW+430)-34;
-    // centro: mouse + chamadas
-    g.DrawLine(&line,sideW+406,58.0f,sideW+406,H-52);
-    DrawMouse(g,cx,cy,150,258);
-    auto callout=[&](float yy,const wchar_t* lab,const std::wstring& fn,bool sel,int side){
-        float glow=g_sideGlow[side];
-        float off=(1-EaseOut(g_trans))*-8;
-        DrawText(g,lab,12,FontStyleRegular,Mix(sel?Violet():Muted(),Bone(),glow),RectF(cx-198+off,yy,104,16),StringAlignmentFar);
-        DrawText(g,fn,12,FontStyleBold,Mix(Bone(),Violet(),glow),RectF(cx-198+off,yy+17,104,16),StringAlignmentFar);
-        Pen cp(sel?Color(160,139,92,246):Color(255,62,55,85),1);
-        g.DrawLine(&cp,cx-90,yy+12,cx-80,yy+12);
-    };
-    callout(cy-18,L"Lateral 1",ACTIONS[p.side1].label,true,0);
-    callout(cy+39,L"Lateral 2",ACTIONS[p.side2].label,false,1);
-    DrawText(g,L"DPI 1600 e cor do RGB",12,FontStyleRegular,Muted(),RectF(cx-140,cy+178,280,18),StringAlignmentCenter);
-    DrawText(g,L"no botão físico do mouse",12,FontStyleRegular,Muted(),RectF(cx-140,cy+197,280,18),StringAlignmentCenter);
+    float cx=264, cw=W-cx-36;
+    float slide=(1-EaseOut(g_trans))*14;
+    GraphicsState st=g.Save(); g.TranslateTransform(slide,0);
 
-    // direita
-    float y=92;
     if(g_page==0){
-        DrawText(g,p.name,40,FontStyleRegular,Bone(),RectF(panelX,y,panelW,50),StringAlignmentNear,true);
-        y+=58;
-        DrawText(g,g_selected==0?L"Perfil sem configuração, carregado ao abrir o app.":L"Este perfil entra sozinho quando o jogo abre.",13,FontStyleRegular,Muted(),RectF(panelX,y,panelW,20));
-        y+=20;
-        DrawText(g,g_selected==0?L"Botões, rodinha e sensibilidade originais.":(g_autoProfile?L"Troca automática ligada.":L"Troca automática desligada (Ajustes)."),
-                 13,FontStyleBold,Violet(),RectF(panelX,y,panelW,20));
-        y+=36;
-        // seletor de perfis em pilula
-        float tx=panelX;
-        auto* track=RoundRect(panelX-5,y-5,panelW+10,44,22);
-        SolidBrush tf(Color(255,17,16,22)); g.FillPath(&tf,track);
-        Pen te(Color(255,34,34,43),1); g.DrawPath(&te,track); delete track;
-        FontFamily ff(L"Segoe UI"); Font font(&ff,13,FontStyleRegular,UnitPixel);
-        // mede primeiro para a pilula saber onde pousar
-        std::vector<float> tws; float acc=panelX;
-        for(size_t i=0;i<g_profiles.size();i++){
-            RectF meas; g.MeasureString(g_profiles[i].name.c_str(),-1,&font,RectF(0,0,300,30),&meas);
-            float tw=meas.Width+30;
-            if(acc+tw>panelX+panelW) break;
-            tws.push_back(tw);
-            if((int)i==g_selected){ g_profPillTX=acc; g_profPillTW=tw; }
-            acc+=tw+4;
+        PageHead(g,W,L"Visão geral",L"Acompanhe o mouse e acesse os ajustes principais.");
+        // painel prévia do dispositivo
+        float py=186, ph=316;
+        Panel(g,cx,py,cw,ph,true);
+        DrawText(g,L"Prévia do dispositivo",12,FontStyleBold,CDim(),RectF(cx+22,py+18,300,18));
+        DrawMouse(g,cx+250,py+ph/2+14,168,268);
+        float ix=cx+500;
+        DrawText(g,L"Dispositivo conectado",14,FontStyleBold,CLav(),RectF(ix,py+40,cw-530,20));
+        DrawText(g,L"KNUP KP-MU021",36,FontStyleBold,CText(),RectF(ix,py+66,cw-530,46));
+        DrawText(g,L"Mouse gamer com fio",16,FontStyleRegular,CSub(),RectF(ix,py+118,cw-530,22));
+        struct Stat{const wchar_t* v; const wchar_t* l;};
+        Stat stats[]={{L"7 botões",L"Quantidade informada"},{L"7.200 DPI",L"Resolução máxima"},{L"RGB",L"Iluminação"}};
+        for(int i=0;i<3;i++){
+            float sx=ix+i*196;
+            DrawText(g,stats[i].v,16,FontStyleBold,CText(),RectF(sx,py+164,190,22));
+            DrawText(g,stats[i].l,13,FontStyleRegular,CSub(),RectF(sx,py+190,190,18));
         }
-        if(g_profPillX<0){ g_profPillX=g_profPillTX; g_profPillW=g_profPillTW; }
-        { auto* pill=RoundRect(g_profPillX,y,g_profPillW,34,17);
-          SolidBrush fill(Bone()); g.FillPath(&fill,pill); delete pill; }
-        for(size_t i=0;i<tws.size();i++){
-            float tw=tws[i];
-            float hov=(g_hover==H_PROFILE*100+(int)i)?g_hoverAmt:0;
-            float perto=std::max(0.0f,1-fabsf(g_profPillX-tx)/std::max(1.0f,tw));
-            if(perto<0.9f&&hov>0.01f){
-                auto* hb=RoundRect(tx,y,tw,34,17);
-                SolidBrush fb(Color((int)(20*hov),237,234,227)); g.FillPath(&fb,hb); delete hb;
-            }
-            Color tc=Mix(Mix(Muted(),Bone(),hov),Color(255,9,9,11),perto);
-            DrawText(g,g_profiles[i].name,13,perto>0.5f?FontStyleBold:FontStyleRegular,tc,
-                     RectF(tx,y+8,tw,20),StringAlignmentCenter);
-            AddHit(tx,y,tw,34,H_PROFILE,(int)i);
-            tx+=tw+4;
-        }
-        y+=56;
-        Pen l2(LineC(),1); g.DrawLine(&l2,panelX,y,panelX+panelW,y);
-        Row(g,panelX,y,panelW,L"Botão lateral 1",ACTIONS[p.side1].label==std::wstring(L"Macro do perfil")?p.macroName:ACTIONS[p.side1].label,
-            p.side1==5?L"tecla 4":ACTIONS[p.side1].label,H_SIDE1); y+=54;
-        Row(g,panelX,y,panelW,L"Botão lateral 2",ACTIONS[p.side2].label,
-            p.side2==3?L"Ctrl":ACTIONS[p.side2].label,H_SIDE2); y+=54;
-        Row(g,panelX,y,panelW,L"Macro",g_selected==0?std::wstring(L"Sem macro"):p.macroName,g_selected==0?std::wstring(L""):std::wstring(L"editar"),g_selected==0?0:H_MACRO); y+=54;
-        // sensibilidade com barra
-        Pen l3(LineC(),1); g.DrawLine(&l3,panelX,y+54,panelX+panelW,y+54);
-        DrawText(g,g_selected==0?L"Sensibilidade":L"Sensibilidade fina",12,FontStyleRegular,Muted(),RectF(panelX,y+8,260,16));
-        DrawText(g,g_selected==0?L"Neutra (original do Windows)":L"Ajuste deste perfil",16,FontStyleBold,Bone(),RectF(panelX,y+26,320,22));
-        float bw=140,bx=panelX+panelW-bw-52;
-        auto* bar=RoundRect(bx,y+26,bw,4,2);
-        SolidBrush bf(Color(255,38,38,49)); g.FillPath(&bf,bar); delete bar;
+        ActionBtn(g,ix,py+ph-64,196,L"Ver configurações",H_GOTO,5,true);
+        // painel sensibilidade
+        float sy=py+ph+22, sh=H-sy-36;
+        float sw=cw*0.565f;
+        Panel(g,cx,sy,sw,sh);
+        DrawText(g,L"Sensibilidade",21,FontStyleBold,CText(),RectF(cx+22,sy+20,300,28));
+        DrawText(g,L"Selecione um nível de resolução.",14,FontStyleRegular,CSub(),RectF(cx+22,sy+52,420,20));
+        DrawText(g,DPI_LABELS[g_dpiRef],40,FontStyleBold,CText(),RectF(cx+22,sy+82,150,50));
+        DrawText(g,L"DPI",17,FontStyleBold,CSub(),RectF(cx+150,sy+104,60,22));
+        DpiChips(g,cx+22,sy+146,sw-44);
+        DrawText(g,L"Nível selecionado",14,FontStyleBold,CText(),RectF(cx+22,sy+198,300,20));
+        DrawText(g,L"Referência visual: o DPI muda no botão físico do mouse, o app não altera.",
+                 14,FontStyleRegular,CSub(),RectF(cx+22,sy+222,sw-44,36));
+        ActionBtn(g,cx+22,sy+sh-62,196,L"Abrir sensibilidade",H_GOTO,1);
+        // painel iluminação
+        float rx=cx+sw+22, rw=cw-sw-22;
+        Panel(g,rx,sy,rw,sh);
+        DrawText(g,L"Iluminação",21,FontStyleBold,CText(),RectF(rx+22,sy+20,300,28));
+        DrawText(g,L"Prévia da iluminação RGB.",14,FontStyleRegular,CSub(),RectF(rx+22,sy+52,rw-44,20));
+        DrawMouse(g,rx+rw/2,sy+128,84,128);
+        DrawText(g,L"Efeito",14,FontStyleRegular,CSub(),RectF(rx+22,sy+sh-128,rw-44,20));
+        DrawText(g,RGB_EFFECTS[g_rgbRef],19,FontStyleBold,CText(),RectF(rx+22,sy+sh-104,rw-44,26));
+        ActionBtn(g,rx+22,sy+sh-62,196,L"Abrir iluminação",H_GOTO,3);
+    } else if(g_page==1){
+        PageHead(g,W,L"Sensibilidade",L"Níveis do sensor e velocidade do ponteiro, separados como deve ser.");
+        float py=186;
+        Panel(g,cx,py,cw,300);
+        DrawText(g,L"Níveis de DPI do sensor",21,FontStyleBold,CText(),RectF(cx+22,py+20,440,28));
+        DrawText(g,L"Seleção única, como referência visual do nível escolhido.",14,FontStyleRegular,CSub(),RectF(cx+22,py+52,cw-44,20));
+        DrawText(g,DPI_LABELS[g_dpiRef],40,FontStyleBold,CText(),RectF(cx+22,py+86,150,50));
+        DrawText(g,L"DPI",17,FontStyleBold,CSub(),RectF(cx+150,py+108,60,22));
+        DpiChips(g,cx+22,py+152,cw-44);
+        DrawText(g,L"O KP-MU021 troca o DPI só pelo botão físico do mouse: nenhum programa consegue aplicar por software. Selecione aqui o nível que você deixou no mouse para manter a referência.",
+                 14,FontStyleRegular,CSub(),RectF(cx+22,py+212,cw-44,44));
+        float sy=py+322;
+        Panel(g,cx,sy,cw,H-sy-36);
+        DrawText(g,L"Velocidade do ponteiro (Windows)",21,FontStyleBold,CText(),RectF(cx+22,sy+20,520,28));
+        DrawText(g,g_selected==0?L"Perfil Padrão: neutra, a velocidade original do Windows, sem ajuste.":
+                 L"Sensibilidade fina do perfil "+p.name+L", aplicada de verdade pelo app. Arraste a barra.",
+                 14,FontStyleRegular,CSub(),RectF(cx+22,sy+52,cw-44,20));
+        float bx=cx+22, bw=cw-170, by=sy+118;
+        g_sensBarX=bx; g_sensBarW=bw;
+        auto* bar=RoundRect(bx,by,bw,6,3);
+        SolidBrush bf(CElev()); g.FillPath(&bf,bar); delete bar;
         if(g_sensShown<0) g_sensShown=p.sensitivity;
         float frac=(g_sensShown-1)/19.0f;
         if(g_selected!=0){
-            auto* fillb=RoundRect(bx,y+26,bw*frac,4,2);
-            SolidBrush vf(Violet()); g.FillPath(&vf,fillb); delete fillb;
-            DrawText(g,std::to_wstring((int)std::round(frac*100))+L"%",13,FontStyleRegular,Muted(),
-                     RectF(bx+bw+10,y+18,44,20));
-            AddHit(panelX,y,panelW,54,H_SENS);
+            auto* fillb=RoundRect(bx,by,bw*frac,6,3);
+            SolidBrush vf(CLav()); g.FillPath(&vf,fillb); delete fillb;
+            float kr=(g_dragSens||g_hover==H_SENS*100)?12.0f:10.0f;
+            if(g_dragSens){ GraphicsPath gh; gh.AddEllipse(bx+bw*frac-24,by-21,48.0f,48.0f);
+                PathGradientBrush gb(&gh); gb.SetCenterColor(Color(110,184,167,255));
+                gb.SetSurroundColors((Color[]){Color(0,184,167,255)},(INT[]){1}); g.FillPath(&gb,&gh); }
+            auto* knob=RoundRect(bx+bw*frac-kr,by+3-kr,kr*2,kr*2,kr);
+            SolidBrush kb(CText()); g.FillPath(&kb,knob); delete knob;
+            AddHit(bx,by-14,bw,34,H_SENS);
         }
-        y+=54;
-        Row(g,panelX,y,panelW,L"Rodinha",WHEEL_MODES[p.wheel],L"trocar",H_WHEEL); y+=64;
-        DrawText(g,L"+ Novo perfil",13,FontStyleBold,Violet(),RectF(panelX,y,140,20));
-        AddHit(panelX,y,140,24,H_NEW);
-        if(g_selected==0){
-            DrawText(g,L"Perfil padrão (fixo)",13,FontStyleRegular,Muted(),RectF(panelX+160,y,190,20));
-        } else {
-            DrawText(g,L"Apagar este perfil",13,FontStyleRegular,Muted(),RectF(panelX+160,y,170,20));
-            AddHit(panelX+160,y,170,24,H_DEL);
-        }
-        DrawText(g,g_selected==0?std::wstring(L"Sem remapeamento: botões e rodinha originais."):L"Programa: "+(p.process.empty()?std::wstring(L"(manual)"):p.process)+L"  (clique para editar)",
-                 12,FontStyleRegular,Muted(),RectF(panelX,y+28,panelW,18));
-        AddHit(panelX,y+28,panelW,20,H_PROCESS);
-    } else if(g_page==1){
-        DrawText(g,L"Botões",36,FontStyleRegular,Bone(),RectF(panelX,y,panelW,46),StringAlignmentNear,true); y+=56;
-        DrawText(g,L"Clique numa linha para trocar a ação do botão, no perfil "+p.name+L".",
-                 13,FontStyleRegular,Muted(),RectF(panelX,y,panelW,36)); y+=44;
-        Pen l2(LineC(),1); g.DrawLine(&l2,panelX,y,panelX+panelW,y);
-        Row(g,panelX,y,panelW,L"Botão lateral 1 (frente)",ACTIONS[p.side1].label,L"trocar",H_SIDE1); y+=54;
-        Row(g,panelX,y,panelW,L"Botão lateral 2 (trás)",ACTIONS[p.side2].label,L"trocar",H_SIDE2); y+=70;
-        DrawText(g,L"DPI e cor do RGB ficam no botão físico do mouse: nenhum programa",
-                 12,FontStyleRegular,Muted(),RectF(panelX,y,panelW,20)); y+=18;
-        DrawText(g,L"consegue mudar isso no KP-MU021. O resto é daqui.",12,FontStyleRegular,Muted(),RectF(panelX,y,panelW,20));
+        DrawText(g,g_selected==0?std::wstring(L"Neutra"):std::to_wstring(p.sensitivity)+L" de 20",
+                 16,FontStyleBold,CText(),RectF(bx+bw+18,by-8,110,22));
+        DrawText(g,L"Precisão do ponteiro: desligada (recomendado para jogo). Para mira, DPI baixo no mouse e ajuste aqui e dentro do jogo.",
+                 14,FontStyleRegular,CSub(),RectF(cx+22,sy+164,cw-44,22));
+        DrawText(g,L"Perfil em edição: "+p.name+L"  ·  troque em Perfis.",14,FontStyleRegular,CLav(),RectF(cx+22,sy+194,cw-44,22));
     } else if(g_page==2){
-        DrawText(g,L"Macros",36,FontStyleRegular,Bone(),RectF(panelX,y,panelW,46),StringAlignmentNear,true); y+=56;
-        DrawText(g,g_selected==0?std::wstring(L"O perfil Padrão não tem macro."):L"Sequência de teclas com atrasos, do perfil "+p.name+L".",
-                 13,FontStyleRegular,Muted(),RectF(panelX,y,panelW,20)); y+=36;
-        Pen l2(LineC(),1); g.DrawLine(&l2,panelX,y,panelX+panelW,y);
-        Row(g,panelX,y,panelW,L"Nome da macro",g_selected==0?std::wstring(L"Sem macro"):p.macroName,g_selected==0?std::wstring(L""):std::wstring(L"editar"),g_selected==0?0:H_MACRONAME); y+=54;
-        Row(g,panelX,y,panelW,L"Passos (tecla, atraso em ms, tecla...)",g_selected==0?std::wstring(L"Nada"):p.macroSteps,g_selected==0?std::wstring(L""):std::wstring(L"editar"),g_selected==0?0:H_MACROEDIT); y+=70;
-        DrawText(g,L"Exemplo: 4,150,ctrl  =  aperta 4, espera 150 ms, aperta Ctrl.",
-                 12,FontStyleRegular,Muted(),RectF(panelX,y,panelW,20)); y+=18;
-        DrawText(g,L"Para usar, ponha um botão lateral em \"Macro do perfil\" (aba Botões).",
-                 12,FontStyleRegular,Muted(),RectF(panelX,y,panelW,20));
+        PageHead(g,W,L"Botões",L"Consulte as entradas e as opções de atribuição disponíveis.");
+        float py=186, ph=H-py-36;
+        float mw=cw*0.42f;
+        Panel(g,cx,py,mw,ph);
+        DrawText(g,L"Mapa de botões",21,FontStyleBold,CText(),RectF(cx+22,py+20,320,28));
+        DrawText(g,L"Ilustração conceitual para seleção.",14,FontStyleRegular,CSub(),RectF(cx+22,py+52,mw-44,20));
+        DrawMouse(g,cx+mw/2,py+ph/2+16,190,300,true);
+        DrawText(g,L"Posições a validar no dispositivo.",14,FontStyleRegular,CSub(),RectF(cx+22,py+ph-40,mw-44,20));
+        float lx=cx+mw+22, lw=cw-mw-22;
+        Panel(g,lx,py,lw,ph);
+        DrawText(g,L"Atribuições",21,FontStyleBold,CText(),RectF(lx+22,py+20,320,28));
+        DrawText(g,L"Perfil "+p.name+L". Clique numa linha editável para trocar a ação.",14,FontStyleRegular,CSub(),RectF(lx+22,py+52,lw-44,20));
+        float y=py+92;
+        auto numRow=[&](int n,const std::wstring& name,const std::wstring& sub,
+                        const std::wstring& key,int hitId,bool enabled=true){
+            auto* c=RoundRect(lx+22,y+16,28,28,14);
+            SolidBrush fb(CSelBg()); g.FillPath(&fb,c);
+            Pen ep(CLine(),1); g.DrawPath(&ep,c); delete c;
+            DrawText(g,std::to_wstring(n),13,FontStyleBold,CText(),RectF(lx+22,y+22,28,18),StringAlignmentCenter);
+            Row(g,lx+66,y-4,lw-88,name,sub,key,hitId,0,enabled);
+            y+=54;
+        };
+        numRow(1,L"Clique principal",L"Ação padrão",L"",0,false);
+        numRow(2,L"Clique secundário",L"Ação padrão",L"",0,false);
+        numRow(3,L"Clique da roda",L"Ação padrão",L"",0,false);
+        numRow(4,L"Botão lateral 1 (frente)",g_selected==0?std::wstring(L"Função original (perfil Padrão)"):ACTIONS[p.side1].label,
+               g_selected==0?std::wstring(L""):std::wstring(L"trocar"),H_SIDE1,g_selected!=0);
+        numRow(5,L"Botão lateral 2 (trás)",g_selected==0?std::wstring(L"Função original (perfil Padrão)"):ACTIONS[p.side2].label,
+               g_selected==0?std::wstring(L""):std::wstring(L"trocar"),H_SIDE2,g_selected!=0);
+        numRow(6,L"Botão de DPI",L"Troca no botão físico do mouse",L"",0,false);
+        numRow(7,L"Botão de RGB",L"Troca no botão físico do mouse",L"",0,false);
+        y+=2;
+        Row(g,lx+22,y-4,lw-44,L"Macro do perfil",g_selected==0?std::wstring(L"Sem macro"):p.macroName+L"  ·  "+p.macroSteps,
+            g_selected==0?std::wstring(L""):std::wstring(L"editar"),H_MACROEDIT,0,g_selected!=0); y+=54;
+        Row(g,lx+22,y-4,lw-44,L"Rodinha",WHEEL_MODES[p.wheel],
+            g_selected==0?std::wstring(L""):std::wstring(L"trocar"),H_WHEEL,0,g_selected!=0);
     } else if(g_page==3){
-        DrawText(g,L"Sensibilidade",36,FontStyleRegular,Bone(),RectF(panelX,y,panelW,46),StringAlignmentNear,true); y+=56;
-        DrawText(g,g_selected==0?L"No perfil Padrão ela é neutra: a velocidade original do Windows, sem ajuste.":L"Velocidade do ponteiro do Windows, por perfil. Clique na barra.",
-                 13,FontStyleRegular,Muted(),RectF(panelX,y,panelW,20)); y+=48;
-        float bw=panelW-70;
-        auto* bar=RoundRect(panelX,y+10,bw,5,2);
-        SolidBrush bf(Color(255,38,38,49)); g.FillPath(&bf,bar); delete bar;
-        if(g_sensShown<0) g_sensShown=p.sensitivity;
-        float frac=(g_sensShown-1)/19.0f;
-        if(g_selected!=0){ auto* fillb=RoundRect(panelX,y+10,bw*frac,5,2);
-        SolidBrush vf(Violet()); g.FillPath(&vf,fillb); delete fillb; }
-        float kr=(g_dragSens||g_hover==H_SENS*100)?11.0f:9.0f;
-        if(g_dragSens){ GraphicsPath gh; gh.AddEllipse(panelX+bw*frac-22.0f,y-9.0f,44.0f,44.0f);
-            PathGradientBrush gb(&gh); gb.SetCenterColor(Color(110,139,92,246));
-            gb.SetSurroundColors((Color[]){Color(0,139,92,246)},(INT[]){1}); g.FillPath(&gb,&gh); }
-        if(g_selected!=0){ auto* knob=RoundRect(panelX+bw*frac-kr,y+11-kr,kr*2,kr*2,kr);
-        SolidBrush kb(Bone()); g.FillPath(&kb,knob); delete knob; }
-        DrawText(g,g_selected==0?std::wstring(L"Neutra"):std::to_wstring(p.sensitivity)+L" de 20",14,FontStyleBold,Bone(),
-                 RectF(panelX+bw+12,y+2,90,20));
-        if(g_selected!=0) AddHit(panelX,y-6,bw,34,H_SENS);
-        y+=56;
-        DrawText(g,L"Para mira, DPI baixo no mouse (800 ou 1600) e sensibilidade",
-                 12,FontStyleRegular,Muted(),RectF(panelX,y,panelW,20)); y+=18;
-        DrawText(g,L"ajustada aqui e dentro do jogo. Precisão do ponteiro: desligada.",
-                 12,FontStyleRegular,Muted(),RectF(panelX,y,panelW,20));
+        PageHead(g,W,L"Iluminação",L"Prévia do efeito e o que dá para ajustar de verdade.");
+        float py=186, ph=H-py-36;
+        float mw=cw*0.46f;
+        Panel(g,cx,py,mw,ph,true);
+        DrawText(g,L"Prévia da iluminação RGB",21,FontStyleBold,CText(),RectF(cx+22,py+20,mw-44,28));
+        DrawMouse(g,cx+mw/2,py+ph/2+20,200,320);
+        float lx=cx+mw+22, lw=cw-mw-22;
+        Panel(g,lx,py,lw,ph);
+        DrawText(g,L"Efeito",21,FontStyleBold,CText(),RectF(lx+22,py+20,320,28));
+        DrawText(g,L"Referência visual do efeito que você deixou no mouse.",14,FontStyleRegular,CSub(),RectF(lx+22,py+52,lw-44,20));
+        float y=py+96;
+        for(int i=0;i<3;i++){ Chip(g,lx+22+i*((lw-64)/3+10),y,(lw-64)/3,RGB_EFFECTS[i],i==g_rgbRef,H_RGB,i); }
+        y+=64;
+        DrawText(g,L"Selecionado: "+std::wstring(RGB_EFFECTS[g_rgbRef]),16,FontStyleBold,CText(),RectF(lx+22,y,lw-44,22)); y+=40;
+        DrawText(g,L"A cor e o efeito do RGB trocam só pelo botão físico do KP-MU021: nenhum programa consegue aplicar por software. Esta tela guarda a sua referência e mostra a prévia.",
+                 14,FontStyleRegular,CSub(),RectF(lx+22,y,lw-44,66)); y+=86;
+        Row(g,lx+22,y,lw-44,L"Brilho",L"Indisponível por software",L"",0,0,false); y+=62;
+        Row(g,lx+22,y,lw-44,L"Velocidade do efeito",L"Indisponível por software",L"",0,0,false);
     } else if(g_page==4){
-        DrawText(g,L"Rodinha",36,FontStyleRegular,Bone(),RectF(panelX,y,panelW,46),StringAlignmentNear,true); y+=56;
-        DrawText(g,L"O que a rodinha faz no perfil "+p.name+L". Clique para trocar.",
-                 13,FontStyleRegular,Muted(),RectF(panelX,y,panelW,20)); y+=36;
-        Pen l2(LineC(),1); g.DrawLine(&l2,panelX,y,panelX+panelW,y);
-        Row(g,panelX,y,panelW,L"Modo da rodinha",WHEEL_MODES[p.wheel],L"trocar",H_WHEEL);
+        PageHead(g,W,L"Perfis",L"Conjuntos locais por programa, com troca automática.");
+        float py=186, ph=H-py-36;
+        float lw=cw*0.44f;
+        Panel(g,cx,py,lw,ph);
+        DrawText(g,L"Seus perfis",21,FontStyleBold,CText(),RectF(cx+22,py+20,320,28));
+        DrawText(g,L"O Padrão carrega ao abrir e é fixo.",14,FontStyleRegular,CSub(),RectF(cx+22,py+52,lw-44,20));
+        float y=py+92;
+        for(size_t i=0;i<g_profiles.size()&&y<py+ph-110;i++){
+            float hov=(g_hover==H_PROFILE*100+(int)i)?g_hoverAmt:0;
+            bool sel=(int)i==g_selected;
+            auto* pth=RoundRect(cx+22,y,lw-44,52,12);
+            SolidBrush fb(sel?CSelBg():Mix(CElev(),CSelBg(),hov*0.6f)); g.FillPath(&fb,pth);
+            Pen ep(sel?CLav():CLine(),sel?1.6f:1.0f); g.DrawPath(&ep,pth); delete pth;
+            DrawText(g,g_profiles[i].name,15,FontStyleBold,CText(),RectF(cx+40,y+8,lw-150,20));
+            DrawText(g,i==0?std::wstring(L"Sem configuração · fixo"):
+                     (g_profiles[i].process.empty()?std::wstring(L"Manual"):g_profiles[i].process),
+                     13,FontStyleRegular,CSub(),RectF(cx+40,y+29,lw-150,18));
+            if((int)i==g_active)
+                DrawText(g,L"ativo",13,FontStyleBold,CLav(),RectF(cx+lw-110,y+16,66,20),StringAlignmentFar);
+            AddHit(cx+22,y,lw-44,52,H_PROFILE,(int)i);
+            y+=62;
+        }
+        ActionBtn(g,cx+22,py+ph-62,170,L"+ Novo perfil",H_NEW,0,true);
+        if(g_selected!=0) ActionBtn(g,cx+204,py+ph-62,190,L"Apagar este perfil",H_DEL,0);
+        else DrawText(g,L"Perfil padrão (fixo)",14,FontStyleRegular,CSub(),RectF(cx+204,py+ph-50,190,20));
+        float rx=cx+lw+22, rw=cw-lw-22;
+        Panel(g,rx,py,rw,ph);
+        DrawText(g,p.name,21,FontStyleBold,CText(),RectF(rx+22,py+20,rw-44,28));
+        DrawText(g,g_selected==0?L"Sem remapeamento: botões, rodinha e sensibilidade originais.":
+                 (g_autoProfile?L"Entra sozinho quando o programa abre.":L"Troca automática desligada em Configurações."),
+                 14,FontStyleRegular,CSub(),RectF(rx+22,py+52,rw-44,20));
+        float ry=py+92;
+        Row(g,rx+22,ry,rw-44,L"Programa",g_selected==0?std::wstring(L"Nenhum (sempre ao abrir)"):
+            (p.process.empty()?std::wstring(L"Manual"):p.process),
+            g_selected==0?std::wstring(L""):std::wstring(L"editar"),H_PROCESS,0,g_selected!=0); ry+=62;
+        Row(g,rx+22,ry,rw-44,L"Botão lateral 1",ACTIONS[p.side1].label,
+            g_selected==0?std::wstring(L""):std::wstring(L"trocar"),H_SIDE1,0,g_selected!=0); ry+=62;
+        Row(g,rx+22,ry,rw-44,L"Botão lateral 2",ACTIONS[p.side2].label,
+            g_selected==0?std::wstring(L""):std::wstring(L"trocar"),H_SIDE2,0,g_selected!=0); ry+=62;
+        Row(g,rx+22,ry,rw-44,L"Macro",g_selected==0?std::wstring(L"Sem macro"):p.macroName+L"  ·  "+p.macroSteps,
+            g_selected==0?std::wstring(L""):std::wstring(L"editar"),H_MACROEDIT,0,g_selected!=0); ry+=62;
+        Row(g,rx+22,ry,rw-44,L"Nome da macro",g_selected==0?std::wstring(L"Sem macro"):p.macroName,
+            g_selected==0?std::wstring(L""):std::wstring(L"editar"),H_MACRONAME,0,g_selected!=0); ry+=62;
+        Row(g,rx+22,ry,rw-44,L"Sensibilidade fina",g_selected==0?std::wstring(L"Neutra (original do Windows)"):
+            std::to_wstring(p.sensitivity)+L" de 20",L"abrir",H_GOTO,1); ry+=62;
+        Row(g,rx+22,ry,rw-44,L"Rodinha",WHEEL_MODES[p.wheel],
+            g_selected==0?std::wstring(L""):std::wstring(L"trocar"),H_WHEEL,0,g_selected!=0);
     } else {
-        DrawText(g,L"Ajustes",36,FontStyleRegular,Bone(),RectF(panelX,y,panelW,46),StringAlignmentNear,true); y+=56;
-        Pen l2(LineC(),1); g.DrawLine(&l2,panelX,y,panelX+panelW,y);
-        Row(g,panelX,y,panelW,L"Troca automática de perfil",g_autoProfile?L"Ligada":L"Desligada",L"alternar",H_AUTOPROF); y+=54;
-        Row(g,panelX,y,panelW,L"Iniciar com o Windows",AutostartOn()?L"Sim":L"Não",L"alternar",H_AUTOSTART); y+=54;
+        PageHead(g,W,L"Configurações",L"Inicialização, bandeja e atualizações do Velkyns Mouse.");
+        float py=186;
+        Panel(g,cx,py,cw,H-py-36);
+        float y=py+24;
+        Row(g,cx+22,y,cw-44,L"Troca automática de perfil",g_autoProfile?L"Ligada":L"Desligada",L"alternar",H_AUTOPROF); y+=62;
+        Row(g,cx+22,y,cw-44,L"Iniciar com o Windows",AutostartOn()?L"Sim, na bandeja":L"Não",L"alternar",H_AUTOSTART); y+=62;
         const wchar_t* um[]={L"Desligado",L"Só avisar",L"Automático"};
-        Row(g,panelX,y,panelW,L"Atualização pelo GitHub",um[g_updateMode],L"trocar",H_UPDMODE); y+=54;
-        Row(g,panelX,y,panelW,L"Versão atual",VERSION,L"verificar agora",H_CHECKNOW); y+=66;
-        if(!g_updateMsg.empty())
-            DrawText(g,g_updateMsg,12,FontStyleRegular,Violet(),RectF(panelX,y,panelW,44));
+        Row(g,cx+22,y,cw-44,L"Atualização pelo GitHub",um[g_updateMode],L"trocar",H_UPDMODE); y+=62;
+        Row(g,cx+22,y,cw-44,L"Versão atual",VERSION,L"verificar agora",H_CHECKNOW); y+=76;
+        if(!g_updateMsg.empty()){
+            auto* pth=RoundRect(cx+22,y,cw-44,54,12);
+            SolidBrush fb(CSelBg()); g.FillPath(&fb,pth);
+            Pen ep(CLav(),1); g.DrawPath(&ep,pth); delete pth;
+            DrawText(g,g_updateMsg,14,FontStyleBold,CText(),RectF(cx+40,y+16,cw-80,24));
+            y+=70;
+        }
+        DrawText(g,L"Fechar a janela mantém o app na bandeja do Windows, com os perfis funcionando. Para sair de vez, botão direito no ícone da bandeja, Sair.",
+                 14,FontStyleRegular,CSub(),RectF(cx+22,y,cw-44,44)); y+=56;
+        DrawText(g,L"DPI e RGB são do botão físico do KP-MU021; o app cuida de perfis, botões laterais, macros, sensibilidade fina e rodinha.",
+                 14,FontStyleRegular,CSub(),RectF(cx+22,y,cw-44,44));
     }
+    g.Restore(st);
+    DrawText(g,L"Velkyns Mouse "+std::wstring(VERSION),12,FontStyleRegular,CDim(),RectF(264,H-26,300,18));
 }
 
 // ---------- splash autoral curta (<1 s), sem flicker ----------
@@ -833,28 +1006,34 @@ static LRESULT CALLBACK SplashProc(HWND h,UINT m,WPARAM w,LPARAM l){
         HGDIOBJ old=SelectObject(mem,bmp);
         Graphics g(mem); g.SetSmoothingMode(SmoothingModeAntiAlias);
         g.SetTextRenderingHint(TextRenderingHintAntiAlias);
-        SolidBrush bg(Color(255,9,9,11)); g.FillRectangle(&bg,0,0,rc.right,rc.bottom);
-        float cx=rc.right/2.0f, cy=rc.bottom/2.0f-26;
+        SolidBrush bg(CBg()); g.FillRectangle(&bg,0,0,rc.right,rc.bottom);
+        float cx=rc.right/2.0f, cy=rc.bottom/2.0f;
         double t=std::min(1.0,g_splashT/520.0);
         double ease=1-pow(1-t,3);
-        float R=(float)(90+150*ease);
-        GraphicsPath halo; halo.AddEllipse(cx-R,cy-R,R*2,R*2);
-        PathGradientBrush hb(&halo);
-        hb.SetCenterColor(Color((int)(70*ease),109,40,217));
-        hb.SetSurroundColors((Color[]){Color(0,109,40,217)},(INT[]){1});
-        g.FillPath(&hb,&halo);
-        float mr=34;
-        SolidBrush moon(Bone((int)(255*ease)));
-        g.FillEllipse(&moon,cx-mr,cy-mr-58,mr*2,mr*2);
-        SolidBrush cut(Color(255,9,9,11));
-        g.FillEllipse(&cut,cx-mr+20,cy-mr-70,mr*2,mr*2);
-        DrawText(g,L"V E L K Y N \u01A7",30,FontStyleRegular,Bone((int)(255*ease)),
-                 RectF(0,cy+34,(float)rc.right,44),StringAlignmentCenter,true);
-        DrawText(g,L"o ritual do clique",13,FontStyleRegular,Muted((int)(255*ease)),
-                 RectF(0,cy+86,(float)rc.right,22),StringAlignmentCenter);
-        float bw=180*(float)std::min(1.0,g_splashT/760.0);
-        Pen pl(Violet((int)(255*ease)),2);
-        g.DrawLine(&pl,cx-bw/2,cy+126,cx+bw/2,cy+126);
+        int A=(int)(255*ease);
+        // painel central como na visão geral
+        float pw=std::min(560.0f,rc.right*0.6f), ph=330;
+        Panel(g,cx-pw/2,cy-ph/2,pw,ph,true);
+        DrawText(g,L"Prévia do dispositivo",12,FontStyleBold,CDim(A),RectF(cx-pw/2+22,cy-ph/2+18,300,18));
+        DrawMouse(g,cx-130,cy+16,128,205);
+        float ix=cx+6;
+        DrawText(g,L"Dispositivo conectado",14,FontStyleBold,CLav(A),RectF(ix,cy-96,260,20));
+        DrawText(g,L"KNUP",30,FontStyleBold,CText(A),RectF(ix,cy-70,260,38));
+        DrawText(g,L"KP-MU021",30,FontStyleBold,CText(A),RectF(ix,cy-34,260,38));
+        DrawText(g,L"Mouse gamer com fio",15,FontStyleRegular,CSub(A),RectF(ix,cy+10,260,20));
+        DrawText(g,L"7 botões  ·  7.200 DPI  ·  RGB",14,FontStyleBold,CText(A),RectF(ix,cy+44,280,20));
+        // marca + barra de progresso lavanda
+        { auto* logo=RoundRect(cx-92,cy-ph/2-72,36,36,11);
+          SolidBrush lf(Color(A,52,43,89)); g.FillPath(&lf,logo); delete logo;
+          PointF v[]={PointF(cx-85,cy-ph/2-60),PointF(cx-74,cy-ph/2-45),PointF(cx-63,cy-ph/2-60),
+                      PointF(cx-69,cy-ph/2-60),PointF(cx-74,cy-ph/2-52),PointF(cx-79,cy-ph/2-60)};
+          SolidBrush vf(CLav(A)); g.FillPolygon(&vf,v,6); }
+        DrawText(g,L"Velkyns Mouse",23,FontStyleBold,CText(A),RectF(cx-46,cy-ph/2-70,240,30));
+        float bw=220*(float)std::min(1.0,g_splashT/760.0);
+        auto* track=RoundRect(cx-110,cy+ph/2+34,220,5,2);
+        SolidBrush tf(CElev(A)); g.FillPath(&tf,track); delete track;
+        if(bw>4){ auto* fillb=RoundRect(cx-110,cy+ph/2+34,bw,5,2);
+          SolidBrush vf2(CLav(A)); g.FillPath(&vf2,fillb); delete fillb; }
         BitBlt(dc,0,0,rc.right,rc.bottom,mem,0,0,SRCCOPY);
         SelectObject(mem,old); DeleteObject(bmp); DeleteDC(mem);
         EndPaint(h,&ps); return 0;
@@ -891,12 +1070,12 @@ static LRESULT CALLBACK PromptProc(HWND h,UINT m,WPARAM w,LPARAM l){
     if(m==WM_PAINT){
         PAINTSTRUCT ps; HDC dc=BeginPaint(h,&ps); RECT rc; GetClientRect(h,&rc);
         Graphics g(dc); g.SetSmoothingMode(SmoothingModeAntiAlias);
-        SolidBrush bg(Color(255,12,12,15)); g.FillRectangle(&bg,0,0,rc.right,rc.bottom);
+        SolidBrush bg(CBg()); g.FillRectangle(&bg,0,0,rc.right,rc.bottom);
         EndPaint(h,&ps); return 0;
     }
     if(m==WM_CTLCOLORSTATIC||m==WM_CTLCOLOREDIT){
-        HDC dc=(HDC)w; SetTextColor(dc,RGB(237,234,227)); SetBkColor(dc,RGB(17,16,22));
-        static HBRUSH br=CreateSolidBrush(RGB(17,16,22)); return (LRESULT)br;
+        HDC dc=(HDC)w; SetTextColor(dc,RGB(243,242,248)); SetBkColor(dc,RGB(27,29,39));
+        static HBRUSH br=CreateSolidBrush(RGB(27,29,39)); return (LRESULT)br;
     }
     return DefWindowProcW(h,m,w,l);
 }
@@ -970,15 +1149,11 @@ static void HandleHit(int id,int arg,float mx){
     case H_SIDE1: p->side1=(p->side1+1)%NACTIONS; SaveConfig(); break;
     case H_SIDE2: p->side2=(p->side2+1)%NACTIONS; SaveConfig(); break;
     case H_WHEEL: p->wheel=(p->wheel+1)%4; SaveConfig(); break;
+    case H_DPI: g_dpiRef=arg; SaveConfig(); break;
+    case H_RGB: g_rgbRef=arg; SaveConfig(); break;
+    case H_GOTO: if(arg!=g_page){ g_page=arg; g_trans=0; StartAnim(); } break;
     case H_SENS: {
-        // clique na barra: pagina principal usa metade direita; pagina 3 usa largura toda
-        RECT rc; GetClientRect(g_hwnd,&rc);
-        float W=rc.right/g_scale;
-        float panelX=168+430, panelW=W-panelX-34;
-        float bx,bw;
-        if(g_page==3){ bx=panelX; bw=panelW-70; }
-        else { bw=140; bx=panelX+panelW-bw-52; }
-        float frac=std::clamp((mx-bx)/bw,0.0f,1.0f);
+        float frac=std::clamp((mx-g_sensBarX)/std::max(1.0f,g_sensBarW),0.0f,1.0f);
         p->sensitivity=1+(int)std::round(frac*19);
         if(g_selected==g_active) ApplySensitivity();
         SaveConfig(); break; }
@@ -1118,8 +1293,10 @@ int WINAPI wWinMain(HINSTANCE inst,HINSTANCE,LPWSTR cmd,int){
     wc.lpszClassName=L"VelkynsMouse"; wc.hCursor=LoadCursor(nullptr,IDC_ARROW);
     wc.hIcon=LoadIconW(inst,MAKEINTRESOURCEW(1));
     RegisterClassW(&wc);
-    int W=(int)(1120*g_scale), H=(int)(690*g_scale);
-    int x=(GetSystemMetrics(SM_CXSCREEN)-W)/2, y=(GetSystemMetrics(SM_CYSCREEN)-H)/2;
+    RECT wa; SystemParametersInfoW(SPI_GETWORKAREA,0,&wa,0);
+    int W=std::min((int)(1440*g_scale),(int)(wa.right-wa.left));
+    int H=std::min((int)(900*g_scale),(int)(wa.bottom-wa.top));
+    int x=wa.left+((wa.right-wa.left)-W)/2, y=wa.top+((wa.bottom-wa.top)-H)/2;
     g_hwnd=CreateWindowExW(0,L"VelkynsMouse",L"Velkyns Mouse",
         WS_OVERLAPPED|WS_CAPTION|WS_SYSMENU|WS_MINIMIZEBOX,x,y,W,H,nullptr,nullptr,inst,nullptr);
     DarkTitle(g_hwnd);
