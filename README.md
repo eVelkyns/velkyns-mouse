@@ -1,4 +1,4 @@
-# Velkyns Mouse 1.0.3
+# Velkyns Mouse 1.0.4
 
 Configurador autoral para o mouse **Knup KP-MU021**, feito para o Julio.
 Escuro, misterioso e moderno: preto e osso, com violeta só onde indica função.
