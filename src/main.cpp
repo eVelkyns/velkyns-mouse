@@ -1,4 +1,4 @@
-// Velkyns Mouse 1.0.2 - configurador autoral para o Knup KP-MU021
+// Velkyns Mouse 1.0.3 - configurador autoral para o Knup KP-MU021
 // C++ nativo Win32 + GDI+. DPI/RGB do mouse sao físicos (botão do mouse);
 // este app cuida de perfis por programa, botões laterais, macros,
 // sensibilidade fina e rodinha. Sem NSIS, sem framework pesado.
@@ -29,7 +29,7 @@ static void DarkTitle(HWND h){
 #include <thread>
 using namespace Gdiplus;
 
-static const wchar_t* VERSION = L"1.0.2";
+static const wchar_t* VERSION = L"1.0.3";
 static const wchar_t* UPDATE_API = L"api.github.com";
 static const wchar_t* UPDATE_PATH = L"/repos/eVelkyns/velkyns-mouse/releases/latest";
 
@@ -282,43 +282,66 @@ static void PollForeground(){
 }
 
 // ---------- atualizador (GitHub Releases) ----------
-static bool HttpGet(const wchar_t* host,const std::wstring& path,std::string& out,bool follow=true){
-    HINTERNET s=WinHttpOpen(L"VelkynsMouse/1.0.2",WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY,
-        WINHTTP_NO_PROXY_NAME,WINHTTP_NO_PROXY_BYPASS,0);
-    if(!s) return false;
-    HINTERNET c=WinHttpConnect(s,host,INTERNET_DEFAULT_HTTPS_PORT,0);
-    bool ok=false;
-    if(c){
-        HINTERNET r=WinHttpOpenRequest(c,L"GET",path.c_str(),nullptr,WINHTTP_NO_REFERER,
-            WINHTTP_DEFAULT_ACCEPT_TYPES,WINHTTP_FLAG_SECURE);
-        if(r){
-            const wchar_t* hdr=L"Accept: application/vnd.github+json\r\nUser-Agent: VelkynsMouse\r\n";
-            if(WinHttpSendRequest(r,hdr,(DWORD)-1,nullptr,0,0,0)&&WinHttpReceiveResponse(r,nullptr)){
-                DWORD status=0,sz=sizeof(status);
-                WinHttpQueryHeaders(r,WINHTTP_QUERY_STATUS_CODE|WINHTTP_QUERY_FLAG_NUMBER,
-                    WINHTTP_HEADER_NAME_BY_INDEX,&status,&sz,WINHTTP_NO_HEADER_INDEX);
-                if(status>=300&&status<400&&follow){
-                    wchar_t loc[2048]; DWORD lsz=sizeof(loc);
-                    if(WinHttpQueryHeaders(r,WINHTTP_QUERY_LOCATION,WINHTTP_HEADER_NAME_BY_INDEX,loc,&lsz,WINHTTP_NO_HEADER_INDEX)){
-                        // segue o redirect (github -> storage)
-                        std::wstring u=loc;
-                        size_t p=u.find(L"://"); size_t h=p==std::wstring::npos?0:p+3;
-                        size_t sl=u.find(L'/',h);
-                        std::wstring nh=u.substr(h,sl-h), np=sl==std::wstring::npos?L"/":u.substr(sl);
-                        ok=HttpGet(nh.c_str(),np,out,false);
-                    }
-                } else if(status==200){
-                    char buf[16384]; DWORD read=0; out.clear();
-                    while(WinHttpReadData(r,buf,sizeof(buf),&read)&&read>0) out.append(buf,read);
-                    ok=true;
-                }
-            }
-            WinHttpCloseHandle(r);
-        }
-        WinHttpCloseHandle(c);
+// Erros em linguagem simples para a tela de Ajustes (sem detalhe tecnico cru).
+enum class HttpErr { Ok, Conexao, Resposta, Redirecionamento, Leitura };
+static bool SplitUrl(const std::wstring& u,std::wstring& host,std::wstring& path){
+    size_t p=u.find(L"://"); if(p==std::wstring::npos) return false;
+    size_t h=p+3, sl=u.find(L'/',h);
+    host=u.substr(h,sl==std::wstring::npos?std::wstring::npos:sl-h);
+    path=sl==std::wstring::npos?L"/":u.substr(sl);
+    return !host.empty();
+}
+static bool HttpGetUrl(const std::wstring& url,std::string& out,HttpErr& err){
+    std::wstring cur=url;
+    for(int hop=0;hop<6;hop++){
+        std::wstring host,path;
+        if(!SplitUrl(cur,host,path)){ err=HttpErr::Resposta; return false; }
+        HINTERNET s=WinHttpOpen(L"VelkynsMouse/1.0.3",WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY,
+            WINHTTP_NO_PROXY_NAME,WINHTTP_NO_PROXY_BYPASS,0);
+        if(!s){ err=HttpErr::Conexao; return false; }
+        WinHttpSetTimeouts(s,15000,15000,30000,60000);
+        HINTERNET c=WinHttpConnect(s,host.c_str(),INTERNET_DEFAULT_HTTPS_PORT,0);
+        bool done=false, ok=false;
+        if(c){
+            HINTERNET r=WinHttpOpenRequest(c,L"GET",path.c_str(),nullptr,WINHTTP_NO_REFERER,
+                WINHTTP_DEFAULT_ACCEPT_TYPES,WINHTTP_FLAG_SECURE);
+            if(r){
+                // Nao deixar o WinHTTP seguir sozinho: tratamos cada salto para
+                // enxergar o destino final (github.com -> CDN de download).
+                DWORD policy=WINHTTP_OPTION_REDIRECT_POLICY_NEVER;
+                WinHttpSetOption(r,WINHTTP_OPTION_REDIRECT_POLICY,&policy,sizeof(policy));
+                const wchar_t* hdr=L"Accept: application/vnd.github+json\r\nUser-Agent: VelkynsMouse/1.0.3\r\n";
+                if(WinHttpSendRequest(r,hdr,(DWORD)-1,nullptr,0,0,0)&&WinHttpReceiveResponse(r,nullptr)){
+                    DWORD status=0,sz=sizeof(status);
+                    WinHttpQueryHeaders(r,WINHTTP_QUERY_STATUS_CODE|WINHTTP_QUERY_FLAG_NUMBER,
+                        WINHTTP_HEADER_NAME_BY_INDEX,&status,&sz,WINHTTP_NO_HEADER_INDEX);
+                    if(status>=300&&status<400){
+                        wchar_t loc[4096]; DWORD lsz=sizeof(loc);
+                        if(WinHttpQueryHeaders(r,WINHTTP_QUERY_LOCATION,WINHTTP_HEADER_NAME_BY_INDEX,loc,&lsz,WINHTTP_NO_HEADER_INDEX)){
+                            cur=loc; done=true; // proximo salto do loop
+                        } else err=HttpErr::Redirecionamento;
+                    } else if(status==200){
+                        char buf[65536]; DWORD read=0; out.clear(); ok=true;
+                        for(;;){
+                            if(!WinHttpReadData(r,buf,sizeof(buf),&read)){ ok=false; err=HttpErr::Leitura; break; }
+                            if(read==0) break;
+                            out.append(buf,read);
+                        }
+                        done=true;
+                    } else err=HttpErr::Resposta;
+                } else err=HttpErr::Conexao;
+                WinHttpCloseHandle(r);
+            } else err=HttpErr::Conexao;
+            WinHttpCloseHandle(c);
+        } else err=HttpErr::Conexao;
+        WinHttpCloseHandle(s);
+        if(ok){ err=HttpErr::Ok; return true; }
+        if(!done) return false;
     }
-    WinHttpCloseHandle(s);
-    return ok;
+    err=HttpErr::Redirecionamento; return false;
+}
+static bool HttpGet(const wchar_t* host,const std::wstring& path,std::string& out){
+    HttpErr e; return HttpGetUrl(std::wstring(L"https://")+host+path,out,e);
 }
 static std::string Sha256Hex(const std::string& data){
     BCRYPT_ALG_HANDLE alg=nullptr; BCRYPT_HASH_HANDLE hash=nullptr;
@@ -369,30 +392,42 @@ static void CheckUpdate(bool manual){
             size_t p=t.find(L"\"browser_download_url\"",i); if(p==std::wstring::npos) break;
             std::wstring url=JsonStr(t.substr(p),L"browser_download_url");
             std::wstring low=Lower(url);
-            if(low.find(L"instalador")!=std::wstring::npos&&low.find(L".exe")!=std::wstring::npos) instUrl=url;
-            if(low.find(L".sha256")!=std::wstring::npos) shaUrl=url;
+            bool ehSha=low.size()>=7&&low.compare(low.size()-7,7,L".sha256")==0;
+            bool ehExe=low.size()>=4&&low.compare(low.size()-4,4,L".exe")==0;
+            if(ehSha) shaUrl=url;
+            else if(ehExe&&low.find(L"instalador")!=std::wstring::npos) instUrl=url;
             i=p+10;
         }
         if(instUrl.empty()){ say(L"Versão "+tag+L" existe, mas sem instalador na release."); return; }
         if(g_updateMode==1&&!manual){ say(L"Versão "+tag+L" disponível. Abra Ajustes para atualizar."); return; }
         if(g_updateMode==0&&!manual) return;
         say(L"Baixando a versão "+tag+L"...");
-        auto fetch=[&](const std::wstring& u,std::string& o){
-            size_t p=u.find(L"://"); size_t h=p==std::wstring::npos?0:p+3;
-            size_t sl=u.find(L'/',h);
-            return HttpGet(u.substr(h,sl-h).c_str(),u.substr(sl),o);
+        auto fetch=[&](const std::wstring& u,std::string& o,HttpErr& e){
+            return HttpGetUrl(u,o,e);
         };
-        std::string exeData;
-        if(!fetch(instUrl,exeData)||exeData.size()<100000){ say(L"Falha ao baixar a atualização."); return; }
-        if(!shaUrl.empty()){
-            std::string shaBody;
-            if(fetch(shaUrl,shaBody)){
-                std::string want;
-                for(char c:shaBody){ if(isxdigit((unsigned char)c)) want+=(char)tolower(c); if(want.size()==64) break; }
-                if(want.size()==64&&Sha256Hex(exeData)!=want){
-                    say(L"Atualização recusada: o hash não confere."); return;
-                }
+        auto erroMsg=[](HttpErr e,const wchar_t* oque){
+            switch(e){
+                case HttpErr::Conexao: return std::wstring(L"Não consegui conectar para baixar ")+oque+L". Confira a internet e tente de novo.";
+                case HttpErr::Redirecionamento: return std::wstring(L"O GitHub redirecionou ")+oque+L" de um jeito inesperado. Tente de novo em instantes.";
+                case HttpErr::Leitura: return std::wstring(L"O download de ")+oque+L" caiu no meio. Tente de novo.";
+                default: return std::wstring(L"O GitHub respondeu com erro ao baixar ")+oque+L". Tente de novo em instantes.";
             }
+        };
+        std::string exeData; HttpErr e1=HttpErr::Ok;
+        if(!fetch(instUrl,exeData,e1)){ say(erroMsg(e1,L"a atualização")); return; }
+        if(exeData.size()<100000||exeData[0]!='M'||exeData[1]!='Z'){
+            say(L"O arquivo baixado veio incompleto. Tente de novo."); return;
+        }
+        if(shaUrl.empty()){
+            say(L"A release não tem o arquivo de conferência, então não instalei por segurança."); return;
+        }
+        std::string shaBody; HttpErr e2=HttpErr::Ok;
+        if(!fetch(shaUrl,shaBody,e2)){ say(erroMsg(e2,L"a conferência da atualização")); return; }
+        std::string want;
+        for(char c:shaBody){ if(isxdigit((unsigned char)c)) want+=(char)tolower(c); if(want.size()==64) break; }
+        if(want.size()!=64){ say(L"Não consegui ler a conferência da atualização, então não instalei por segurança."); return; }
+        if(Sha256Hex(exeData)!=want){
+            say(L"Atualização recusada: o arquivo não confere com o publicado."); return;
         }
         std::wstring tmp=Known(CSIDL_LOCAL_APPDATA)+L"\\VelkynsMouse\\atualização.exe";
         CreateDirectoryW((Known(CSIDL_LOCAL_APPDATA)+L"\\VelkynsMouse").c_str(),nullptr);
