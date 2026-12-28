@@ -1,4 +1,4 @@
-// Velkyns Mouse 1.0.1 - instalador próprio (visual dark, feito do zero)
+// Velkyns Mouse 1.0.2 - instalador próprio (visual dark, feito do zero)
 // Instala por usuario em %LOCALAPPDATA%\VelkynsMouse, sem admin.
 // Se executado como "Desinstalar.exe" (ou /uninstall), desinstala com a mesma cara.
 #define WINVER 0x0A00
@@ -24,7 +24,7 @@ static void DarkTitle(HWND h){
 #include <algorithm>
 #include <cmath>
 using namespace Gdiplus;
-static const wchar_t* VERSION = L"1.0.1";
+static const wchar_t* VERSION = L"1.0.2";
 static HINSTANCE g_inst=nullptr; static HWND g_hwnd=nullptr;
 static int g_page=0;          // 0 boas-vindas/opcoes, 1 instalando, 2 concluido, 3 desinstalar
 static double g_progress=0;   // 0..1 animado
