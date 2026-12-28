@@ -1,4 +1,4 @@
-// Velkyns Mouse 1.0.3 - configurador autoral para o Knup KP-MU021
+// Velkyns Mouse 1.0.4 - configurador autoral para o Knup KP-MU021
 // C++ nativo Win32 + GDI+. DPI/RGB do mouse sao físicos (botão do mouse);
 // este app cuida de perfis por programa, botões laterais, macros,
 // sensibilidade fina e rodinha. Sem NSIS, sem framework pesado.
@@ -27,9 +27,10 @@ static void DarkTitle(HWND h){
 #include <algorithm>
 #include <cmath>
 #include <thread>
+#include <atomic>
 using namespace Gdiplus;
 
-static const wchar_t* VERSION = L"1.0.3";
+static const wchar_t* VERSION = L"1.0.4";
 static const wchar_t* UPDATE_API = L"api.github.com";
 static const wchar_t* UPDATE_PATH = L"/repos/eVelkyns/velkyns-mouse/releases/latest";
 
@@ -60,7 +61,8 @@ static int g_selected = 0;         // perfil aberto na tela
 static int g_page = 0;             // 0 Perfis 1 Botões 2 Macros 3 Sensibilidade 4 Rodinha 5 Ajustes
 static bool g_autoProfile = true;
 static int g_updateMode = 1;       // 0 desligado 1 só avisar 2 automático
-static std::wstring g_updateMsg;
+static std::wstring g_updateMsg; // so a thread da interface escreve/le
+static std::atomic<bool> g_updateBusy{false};
 static int g_origSpeed = 10;
 static HINSTANCE g_inst=nullptr; static HWND g_hwnd=nullptr;
 static HHOOK g_hook=nullptr;
@@ -296,10 +298,10 @@ static bool HttpGetUrl(const std::wstring& url,std::string& out,HttpErr& err){
     for(int hop=0;hop<6;hop++){
         std::wstring host,path;
         if(!SplitUrl(cur,host,path)){ err=HttpErr::Resposta; return false; }
-        HINTERNET s=WinHttpOpen(L"VelkynsMouse/1.0.3",WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY,
+        HINTERNET s=WinHttpOpen(L"VelkynsMouse/1.0.4",WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY,
             WINHTTP_NO_PROXY_NAME,WINHTTP_NO_PROXY_BYPASS,0);
         if(!s){ err=HttpErr::Conexao; return false; }
-        WinHttpSetTimeouts(s,15000,15000,30000,60000);
+        WinHttpSetTimeouts(s,5000,5000,10000,15000);
         HINTERNET c=WinHttpConnect(s,host.c_str(),INTERNET_DEFAULT_HTTPS_PORT,0);
         bool done=false, ok=false;
         if(c){
@@ -310,7 +312,7 @@ static bool HttpGetUrl(const std::wstring& url,std::string& out,HttpErr& err){
                 // enxergar o destino final (github.com -> CDN de download).
                 DWORD policy=WINHTTP_OPTION_REDIRECT_POLICY_NEVER;
                 WinHttpSetOption(r,WINHTTP_OPTION_REDIRECT_POLICY,&policy,sizeof(policy));
-                const wchar_t* hdr=L"Accept: application/vnd.github+json\r\nUser-Agent: VelkynsMouse/1.0.3\r\n";
+                const wchar_t* hdr=L"Accept: application/vnd.github+json\r\nUser-Agent: VelkynsMouse/1.0.4\r\n";
                 if(WinHttpSendRequest(r,hdr,(DWORD)-1,nullptr,0,0,0)&&WinHttpReceiveResponse(r,nullptr)){
                     DWORD status=0,sz=sizeof(status);
                     WinHttpQueryHeaders(r,WINHTTP_QUERY_STATUS_CODE|WINHTTP_QUERY_FLAG_NUMBER,
@@ -373,10 +375,15 @@ static int CmpVersion(const std::wstring& a,const std::wstring& b){
     } return 0;
 }
 static void CheckUpdate(bool manual){
-    std::thread([manual]{
+    bool esperado=false;
+    if(!g_updateBusy.compare_exchange_strong(esperado,true)) return; // ja verificando
+    int mode=g_updateMode;
+    std::thread([manual,mode]{
+        struct Guard{ ~Guard(){ g_updateBusy=false; } } guard;
         std::string body;
-        auto say=[&](const std::wstring& m){ g_updateMsg=m;
-            if(g_hwnd) PostMessageW(g_hwnd,WM_APP+7,0,0); };
+        // mensagem viaja por PostMessage; so a interface toca g_updateMsg
+        auto say=[&](const std::wstring& m){
+            if(g_hwnd) PostMessageW(g_hwnd,WM_APP+7,0,(LPARAM)new std::wstring(m)); };
         if(!HttpGet(UPDATE_API,UPDATE_PATH,body)){
             if(manual) say(L"Não consegui verificar agora. Sem internet ou o repositório ainda não tem release.");
             return;
@@ -399,8 +406,8 @@ static void CheckUpdate(bool manual){
             i=p+10;
         }
         if(instUrl.empty()){ say(L"Versão "+tag+L" existe, mas sem instalador na release."); return; }
-        if(g_updateMode==1&&!manual){ say(L"Versão "+tag+L" disponível. Abra Ajustes para atualizar."); return; }
-        if(g_updateMode==0&&!manual) return;
+        if(mode==1&&!manual){ say(L"Versão "+tag+L" disponível. Abra Ajustes para atualizar."); return; }
+        if(mode==0&&!manual) return;
         say(L"Baixando a versão "+tag+L"...");
         auto fetch=[&](const std::wstring& u,std::string& o,HttpErr& e){
             return HttpGetUrl(u,o,e);
@@ -931,7 +938,8 @@ static LRESULT CALLBACK WndProc(HWND h,UINT m,WPARAM w,LPARAM l){
     case WM_TIMER:
         if(w==2) PollForeground();
         return 0;
-    case WM_APP+7: InvalidateRect(h,nullptr,FALSE); return 0;
+    case WM_APP+7: { auto* m=(std::wstring*)l; if(m){ g_updateMsg=*m; delete m; }
+        InvalidateRect(h,nullptr,FALSE); return 0; }
     case WM_APP+8: // bandeja
         if(l==WM_LBUTTONDBLCLK){ if(g_splash) SetForegroundWindow(g_splash);
             else { ShowWindow(h,SW_SHOW); SetForegroundWindow(h); } }
