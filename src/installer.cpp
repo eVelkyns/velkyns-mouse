@@ -197,8 +197,8 @@ static void Paint(HWND hwnd){
               GraphicsPath* wp=RoundRect(mx+mw/2-3,my+9,6,15,3);
               SolidBrush wf(Accent()); g.FillPath(&wf,wp); delete wp;
               LinearGradientBrush rgb(PointF(mx,0),PointF(mx+mw,0),Color(255,104,224,229),Color(255,255,200,132));
-              rgb.SetInterpolationColors((Color[]){Color(255,104,224,229),Color(255,136,169,255),
-                  Color(255,167,149,255),Color(255,255,200,132)},(REAL[]){0,0.33f,0.65f,1},4);
+              Color rc[]={Color(255,104,224,229),Color(255,136,169,255),Color(255,167,149,255),Color(255,255,200,132)};
+              REAL rp2[]={0,0.33f,0.65f,1}; rgb.SetInterpolationColors(rc,rp2,4);
               Pen rp(&rgb,3.5f); rp.SetLineCap(LineCapRound,LineCapRound,DashCapRound);
               GraphicsPath strip; strip.AddArc(mx+3,my+mh-18,mw-6,26.0f,15.0f,150.0f);
               g.DrawPath(&rp,&strip); }
