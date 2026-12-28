@@ -1,4 +1,4 @@
-// Velkyns Mouse 1.0 - instalador proprio (visual dark, feito do zero)
+// Velkyns Mouse 1.0.1 - instalador próprio (visual dark, feito do zero)
 // Instala por usuario em %LOCALAPPDATA%\VelkynsMouse, sem admin.
 // Se executado como "Desinstalar.exe" (ou /uninstall), desinstala com a mesma cara.
 #define WINVER 0x0A00
@@ -11,12 +11,20 @@
 #include <shlobj.h>
 #include <shobjidl.h>
 #include <gdiplus.h>
+
+#include <dwmapi.h>
+// titulo escuro do Windows (sem barra branca quebrando o visual)
+static void DarkTitle(HWND h){
+    BOOL on=TRUE;
+    if(FAILED(DwmSetWindowAttribute(h,20,&on,sizeof(on))))
+        DwmSetWindowAttribute(h,19,&on,sizeof(on));
+}
 #include <string>
 #include <vector>
 #include <algorithm>
 #include <cmath>
 using namespace Gdiplus;
-static const wchar_t* VERSION = L"1.0.0";
+static const wchar_t* VERSION = L"1.0.1";
 static HINSTANCE g_inst=nullptr; static HWND g_hwnd=nullptr;
 static int g_page=0;          // 0 boas-vindas/opcoes, 1 instalando, 2 concluido, 3 desinstalar
 static double g_progress=0;   // 0..1 animado
@@ -193,7 +201,7 @@ static void Paint(HWND hwnd){
                 Text(g,glyphs[i],22,FontStyleBold,Color(255,237,234,227),RectF(ix,iy,52,52),StringAlignmentCenter);
                 if(i==1||i==3){ SolidBrush dot(Color(255,245,245,248)); g.FillEllipse(&dot,ix+23,dy+dh-9,6.0f,6.0f); }
             }
-            Text(g,L"Perfis por jogo, botoes laterais, macros e sensibilidade. Instala so para voce, em:",14.5f,FontStyleRegular,sub,RectF(64,238,W-128,24));
+            Text(g,L"Perfis por jogo, botões laterais, macros e sensibilidade. Instala só para você, em:",14.5f,FontStyleRegular,sub,RectF(64,238,W-128,24));
             Text(g,InstallDir(),14.5f,FontStyleBold,text,RectF(64,262,W-128,24));
             DrawCheck(g,64,306,L"Criar atalho na área de trabalho",g_optDesktop,g_hover==10);
             DrawCheck(g,64,344,L"Iniciar junto com o Windows",g_optAutostart,g_hover==11);
@@ -227,12 +235,12 @@ static void Paint(HWND hwnd){
             g_btns.push_back({W-166,H-84,150,46,L"Concluir",4,true});
         } else { // concluido
             Text(g,L"Tudo pronto!",32,FontStyleBold,text,RectF(160,52,460,44));
-            Text(g,L"O app ja esta instalado e do seu jeito.",15.5f,FontStyleRegular,sub,RectF(160,100,480,26));
+            Text(g,L"O app já está instalado e do seu jeito.",15.5f,FontStyleRegular,sub,RectF(160,100,480,26));
             const wchar_t* tips[4]={
                 L"\u2022  Os perfis trocam sozinhos quando o jogo abre.",
-                L"\u2022  Clique numa linha para trocar a acao do botao lateral.",
-                L"\u2022  DPI e cor do RGB ficam no botao fisico do mouse.",
-                L"\u2022  Fechar a janela manda o app para a bandeja; sair e pelo menu dela."};
+                L"\u2022  Clique numa linha para trocar a ação do botão lateral.",
+                L"\u2022  DPI e cor do RGB ficam no botão físico do mouse.",
+                L"\u2022  Fechar a janela manda o app para a bandeja; sair é pelo menu dela."};
             for(int i=0;i<4;i++)
                 Text(g,tips[i],15.5f,FontStyleRegular,text,RectF(64,190+i*38,W-128,28));
             g_btns.push_back({W-166,H-84,150,46,L"Concluir",4,true});
@@ -309,7 +317,7 @@ int WINAPI wWinMain(HINSTANCE inst,HINSTANCE,LPWSTR cmd,int){
                   std::wstring(self).find(L"Desinstalar")!=std::wstring::npos;
     if(g_uninstall) g_page=3;
     if(wcsstr(cmd,L"/silent")!=nullptr && !g_uninstall){
-        // atualizacao silenciosa: instala preservando config (fica em %APPDATA%)
+        // atualização silenciosa: instala preservando config (fica em %APPDATA%)
         bool ok=true;
         for(int i=0;i<5;i++) ok=InstallStep(i)&&ok;
         if(ok && wcsstr(cmd,L"/reopen")!=nullptr)
@@ -327,6 +335,7 @@ int WINAPI wWinMain(HINSTANCE inst,HINSTANCE,LPWSTR cmd,int){
         g_uninstall?L"Velkyns Mouse — Desinstalar":L"Velkyns Mouse — Instalação",
         WS_OVERLAPPED|WS_CAPTION|WS_SYSMENU,(sw-W-16)/2,(sh-H-39)/2,W+16,H+39,
         nullptr,nullptr,inst,nullptr);
+    DarkTitle(g_hwnd);
     RECT cr,wr; GetClientRect(g_hwnd,&cr); GetWindowRect(g_hwnd,&wr);
     SetWindowPos(g_hwnd,nullptr,(sw-(W+(wr.right-wr.left-cr.right)))/2,
                  (sh-(H+(wr.bottom-wr.top-cr.bottom)))/2,
