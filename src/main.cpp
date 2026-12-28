@@ -1,4 +1,4 @@
-// Velkyns Mouse 1.0.1 - configurador autoral para o Knup KP-MU021
+// Velkyns Mouse 1.0.2 - configurador autoral para o Knup KP-MU021
 // C++ nativo Win32 + GDI+. DPI/RGB do mouse sao físicos (botão do mouse);
 // este app cuida de perfis por programa, botões laterais, macros,
 // sensibilidade fina e rodinha. Sem NSIS, sem framework pesado.
@@ -29,7 +29,7 @@ static void DarkTitle(HWND h){
 #include <thread>
 using namespace Gdiplus;
 
-static const wchar_t* VERSION = L"1.0.1";
+static const wchar_t* VERSION = L"1.0.2";
 static const wchar_t* UPDATE_API = L"api.github.com";
 static const wchar_t* UPDATE_PATH = L"/repos/eVelkyns/velkyns-mouse/releases/latest";
 
@@ -283,7 +283,7 @@ static void PollForeground(){
 
 // ---------- atualizador (GitHub Releases) ----------
 static bool HttpGet(const wchar_t* host,const std::wstring& path,std::string& out,bool follow=true){
-    HINTERNET s=WinHttpOpen(L"VelkynsMouse/1.0.1",WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY,
+    HINTERNET s=WinHttpOpen(L"VelkynsMouse/1.0.2",WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY,
         WINHTTP_NO_PROXY_NAME,WINHTTP_NO_PROXY_BYPASS,0);
     if(!s) return false;
     HINTERNET c=WinHttpConnect(s,host,INTERNET_DEFAULT_HTTPS_PORT,0);
@@ -681,7 +681,9 @@ static LRESULT CALLBACK SplashProc(HWND h,UINT m,WPARAM w,LPARAM l){
         SetLayeredWindowAttributes(h,0,(BYTE)std::clamp(a,0,255),LWA_ALPHA);
         InvalidateRect(h,nullptr,FALSE);
         if(g_splashT>=1240){ KillTimer(h,1); DestroyWindow(h); g_splash=nullptr;
-            if(g_hwnd&&IsWindowVisible(g_hwnd)) SetForegroundWindow(g_hwnd); }
+            // so agora a janela principal aparece, com fade suave
+            if(g_hwnd){ AnimateWindow(g_hwnd,280,AW_BLEND|AW_ACTIVATE);
+                ShowWindow(g_hwnd,SW_SHOW); SetForegroundWindow(g_hwnd); } }
         return 0;
     }
     if(m==WM_PAINT){
@@ -808,7 +810,8 @@ static void TrayMenu(){
     SetForegroundWindow(g_hwnd);
     int cmd=TrackPopupMenu(menu,TPM_RETURNCMD|TPM_RIGHTBUTTON,pt.x,pt.y,0,g_hwnd,nullptr);
     DestroyMenu(menu);
-    if(cmd==1){ ShowWindow(g_hwnd,SW_SHOW); SetForegroundWindow(g_hwnd); }
+    if(cmd==1){ if(g_splash) SetForegroundWindow(g_splash);
+        else { ShowWindow(g_hwnd,SW_SHOW); SetForegroundWindow(g_hwnd); } }
     else if(cmd==2) PostMessageW(g_hwnd,WM_DESTROY,0,0);
     else if(cmd>=100) SetActive(cmd-100);
 }
@@ -895,7 +898,8 @@ static LRESULT CALLBACK WndProc(HWND h,UINT m,WPARAM w,LPARAM l){
         return 0;
     case WM_APP+7: InvalidateRect(h,nullptr,FALSE); return 0;
     case WM_APP+8: // bandeja
-        if(l==WM_LBUTTONDBLCLK){ ShowWindow(h,SW_SHOW); SetForegroundWindow(h); }
+        if(l==WM_LBUTTONDBLCLK){ if(g_splash) SetForegroundWindow(g_splash);
+            else { ShowWindow(h,SW_SHOW); SetForegroundWindow(h); } }
         else if(l==WM_RBUTTONUP) TrayMenu();
         return 0;
     case WM_CLOSE: ShowWindow(h,SW_HIDE); return 0; // mora na bandeja
@@ -911,6 +915,9 @@ int WINAPI wWinMain(HINSTANCE inst,HINSTANCE,LPWSTR cmd,int){
     g_inst=inst;
     HANDLE mutex=CreateMutexW(nullptr,TRUE,L"VelkynsMouseSingle");
     if(GetLastError()==ERROR_ALREADY_EXISTS){
+        // ja rodando (bandeja ou splash): sem splash nova, so traz a janela
+        HWND splash=FindWindowW(L"VelkynsMouseSplash",nullptr);
+        if(splash){ SetForegroundWindow(splash); return 0; }
         HWND other=FindWindowW(L"VelkynsMouse",nullptr);
         if(other){ ShowWindow(other,SW_SHOW); SetForegroundWindow(other); }
         return 0;
@@ -943,7 +950,9 @@ int WINAPI wWinMain(HINSTANCE inst,HINSTANCE,LPWSTR cmd,int){
     g_hook=SetWindowsHookExW(WH_MOUSE_LL,MouseHook,inst,0);
     ApplySensitivity();
     SetTimer(g_hwnd,2,500,nullptr);
-    if(!trayOnly){ ShowSplash(); ShowWindow(g_hwnd,SW_SHOW); }
+    // janela principal nasce oculta; a splash e a unica coisa na tela
+    // e ela mesma revela a janela ao terminar (fade no SplashProc)
+    if(!trayOnly) ShowSplash();
     if(g_updateMode!=0) CheckUpdate(false);
     MSG msg;
     while(GetMessageW(&msg,nullptr,0,0)>0){ TranslateMessage(&msg); DispatchMessageW(&msg); }
