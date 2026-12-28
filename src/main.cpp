@@ -1,0 +1,940 @@
+// Velkyns Mouse 1.0 - configurador autoral para o Knup KP-MU021
+// C++ nativo Win32 + GDI+. DPI/RGB do mouse sao fisicos (botao do mouse);
+// este app cuida de perfis por programa, botoes laterais, macros,
+// sensibilidade fina e rodinha. Sem NSIS, sem framework pesado.
+#define WINVER 0x0A00
+#define _WIN32_WINNT 0x0A00
+#define WIN32_LEAN_AND_MEAN
+#define NOMINMAX
+#include <windows.h>
+#include <windowsx.h>
+#include <shellapi.h>
+#include <shlobj.h>
+#include <psapi.h>
+#include <winhttp.h>
+#include <bcrypt.h>
+#include <gdiplus.h>
+#include <string>
+#include <vector>
+#include <algorithm>
+#include <cmath>
+#include <thread>
+using namespace Gdiplus;
+
+static const wchar_t* VERSION = L"1.0.0";
+static const wchar_t* UPDATE_API = L"api.github.com";
+static const wchar_t* UPDATE_PATH = L"/repos/eVelkyns/velkyns-mouse/releases/latest";
+
+// ---------- modelo ----------
+struct Profile {
+    std::wstring name = L"Padrao";
+    std::wstring process;          // exe que ativa o perfil (vazio = manual)
+    int side1 = 5;                 // indice em ACTIONS
+    int side2 = 3;
+    std::wstring macroName = L"Combo rapido";
+    std::wstring macroSteps = L"4,150,ctrl"; // tecla,atrasoMs,tecla...
+    int sensitivity = 13;          // 1..20 (velocidade do ponteiro do Windows)
+    int wheel = 0;                 // 0 padrao, 1 volume, 2 zoom, 3 pagina
+};
+struct Action { const wchar_t* label; int vk; }; // vk -1 = macro, 0 = nada
+static const Action ACTIONS[] = {
+    {L"Nada",0},{L"Tecla 1",'1'},{L"Tecla 2",'2'},{L"Ctrl",VK_CONTROL},
+    {L"Shift",VK_SHIFT},{L"Tecla 4",'4'},{L"Tecla 5",'5'},{L"Espaco",VK_SPACE},
+    {L"Q",'Q'},{L"E",'E'},{L"R",'R'},{L"F",'F'},{L"Tab",VK_TAB},
+    {L"Esc",VK_ESCAPE},{L"Alt",VK_MENU},{L"Macro do perfil",-1},
+};
+static const int NACTIONS = sizeof(ACTIONS)/sizeof(ACTIONS[0]);
+static const wchar_t* WHEEL_MODES[] = {L"Trocar de arma (padrao)",L"Volume",L"Zoom (Ctrl + rodinha)",L"Pagina acima/abaixo"};
+
+static std::vector<Profile> g_profiles;
+static int g_active = 0;           // perfil aplicado agora
+static int g_selected = 0;         // perfil aberto na tela
+static int g_page = 0;             // 0 Perfis 1 Botoes 2 Macros 3 Sensibilidade 4 Rodinha 5 Ajustes
+static bool g_autoProfile = true;
+static int g_updateMode = 1;       // 0 desligado 1 so avisar 2 automatico
+static std::wstring g_updateMsg;
+static int g_origSpeed = 10;
+static HINSTANCE g_inst=nullptr; static HWND g_hwnd=nullptr;
+static HHOOK g_hook=nullptr;
+static NOTIFYICONDATAW g_tray={};
+static bool g_trayAdded=false;
+static float g_scale=1.0f;
+static int g_hover=-1;
+
+static Color Bone(int a=255){ return Color(a,237,234,227); }
+static Color Muted(int a=255){ return Color(a,143,140,132); }
+static Color Violet(int a=255){ return Color(a,167,139,250); }
+static Color LineC(int a=255){ return Color(a,27,27,33); }
+
+// ---------- util ----------
+static std::wstring Known(int csidl){ wchar_t p[MAX_PATH]; SHGetFolderPathW(nullptr,csidl,nullptr,0,p); return p; }
+static std::wstring ConfigDir(){ return Known(CSIDL_APPDATA)+L"\\VelkynsMouse"; }
+static std::wstring ConfigPath(){ return ConfigDir()+L"\\config.json"; }
+static std::string ToUtf8(const std::wstring& w){
+    if(w.empty()) return "";
+    int n=WideCharToMultiByte(CP_UTF8,0,w.c_str(),-1,nullptr,0,nullptr,nullptr);
+    std::string s(n-1,0); WideCharToMultiByte(CP_UTF8,0,w.c_str(),-1,&s[0],n,nullptr,nullptr); return s;
+}
+static std::wstring FromUtf8(const std::string& s){
+    if(s.empty()) return L"";
+    int n=MultiByteToWideChar(CP_UTF8,0,s.c_str(),-1,nullptr,0);
+    std::wstring w(n-1,0); MultiByteToWideChar(CP_UTF8,0,s.c_str(),-1,&w[0],n); return w;
+}
+static std::wstring Lower(std::wstring s){ for(auto&c:s) c=towlower(c); return s; }
+static std::wstring JsonEsc(const std::wstring& s){
+    std::wstring o; for(wchar_t c:s){ if(c==L'"'||c==L'\\') o+=L'\\'; o+=c; } return o;
+}
+// extrai "chave": "valor" ou numero de um trecho
+static std::wstring JsonStr(const std::wstring& t,const wchar_t* key){
+    std::wstring k=std::wstring(L"\"")+key+L"\"";
+    size_t p=t.find(k); if(p==std::wstring::npos) return L"";
+    p=t.find(L':',p+k.size()); if(p==std::wstring::npos) return L"";
+    p=t.find(L'"',p); if(p==std::wstring::npos) return L"";
+    std::wstring o; for(size_t i=p+1;i<t.size();i++){
+        if(t[i]==L'\\'&&i+1<t.size()){ o+=t[++i]; continue; }
+        if(t[i]==L'"') break; o+=t[i];
+    } return o;
+}
+static int JsonInt(const std::wstring& t,const wchar_t* key,int def){
+    std::wstring k=std::wstring(L"\"")+key+L"\"";
+    size_t p=t.find(k); if(p==std::wstring::npos) return def;
+    p=t.find(L':',p+k.size()); if(p==std::wstring::npos) return def;
+    return _wtoi(t.c_str()+p+1);
+}
+static void Defaults(){
+    g_profiles.clear();
+    Profile w; w.name=L"Warframe"; w.process=L"Warframe.x64.exe";
+    w.side1=5; w.side2=3; w.sensitivity=13; g_profiles.push_back(w);
+    Profile v; v.name=L"Valorant"; v.process=L"VALORANT-Win64-Shipping.exe";
+    v.side1=9; v.side2=3; v.sensitivity=11; g_profiles.push_back(v);
+    Profile c; c.name=L"Chrome"; c.process=L"chrome.exe";
+    c.side1=12; c.side2=3; c.sensitivity=10; c.wheel=2; g_profiles.push_back(c);
+    Profile d; d.name=L"Discord"; d.process=L"Discord.exe";
+    d.side1=0; d.side2=0; d.sensitivity=10; g_profiles.push_back(d);
+    g_active=0; g_selected=0;
+}
+static void SaveConfig(){
+    CreateDirectoryW(ConfigDir().c_str(),nullptr);
+    std::wstring s=L"{\n  \"version\": 1,\n  \"autoProfile\": ";
+    s+= g_autoProfile?L"true":L"false";
+    s+=L",\n  \"updateMode\": "+std::to_wstring(g_updateMode)+L",\n  \"active\": "+std::to_wstring(g_active)+L",\n  \"profiles\": [\n";
+    for(size_t i=0;i<g_profiles.size();i++){
+        auto&p=g_profiles[i];
+        s+=L"    {\"name\": \""+JsonEsc(p.name)+L"\", \"process\": \""+JsonEsc(p.process)+
+           L"\", \"side1\": "+std::to_wstring(p.side1)+L", \"side2\": "+std::to_wstring(p.side2)+
+           L", \"macroName\": \""+JsonEsc(p.macroName)+L"\", \"macroSteps\": \""+JsonEsc(p.macroSteps)+
+           L"\", \"sensitivity\": "+std::to_wstring(p.sensitivity)+L", \"wheel\": "+std::to_wstring(p.wheel)+L"}";
+        s+= (i+1<g_profiles.size()?L",\n":L"\n");
+    }
+    s+=L"  ]\n}\n";
+    std::string u=ToUtf8(s);
+    HANDLE f=CreateFileW(ConfigPath().c_str(),GENERIC_WRITE,0,nullptr,CREATE_ALWAYS,FILE_ATTRIBUTE_NORMAL,nullptr);
+    if(f!=INVALID_HANDLE_VALUE){ DWORD w=0; WriteFile(f,u.data(),(DWORD)u.size(),&w,nullptr); CloseHandle(f); }
+}
+static void LoadConfig(){
+    Defaults();
+    HANDLE f=CreateFileW(ConfigPath().c_str(),GENERIC_READ,FILE_SHARE_READ,nullptr,OPEN_EXISTING,FILE_ATTRIBUTE_NORMAL,nullptr);
+    if(f==INVALID_HANDLE_VALUE){ SaveConfig(); return; }
+    DWORD sz=GetFileSize(f,nullptr); std::string buf(sz,0); DWORD r=0;
+    ReadFile(f,&buf[0],sz,&r,nullptr); CloseHandle(f);
+    std::wstring t=FromUtf8(buf);
+    if(t.empty()) return;
+    g_autoProfile = t.find(L"\"autoProfile\": false")==std::wstring::npos;
+    g_updateMode = JsonInt(t,L"updateMode",1);
+    // perfis: cada bloco {...} dentro de "profiles"
+    size_t pp=t.find(L"\"profiles\""); if(pp==std::wstring::npos) return;
+    std::vector<Profile> list;
+    size_t i=pp;
+    while(true){
+        size_t a=t.find(L'{',i); if(a==std::wstring::npos) break;
+        // pula o bloco externo: exige "name" dentro
+        size_t b=t.find(L'}',a); if(b==std::wstring::npos) break;
+        std::wstring block=t.substr(a,b-a+1);
+        if(block.find(L"\"name\"")!=std::wstring::npos){
+            Profile p;
+            p.name=JsonStr(block,L"name"); p.process=JsonStr(block,L"process");
+            p.side1=std::clamp(JsonInt(block,L"side1",0),0,NACTIONS-1);
+            p.side2=std::clamp(JsonInt(block,L"side2",0),0,NACTIONS-1);
+            p.macroName=JsonStr(block,L"macroName"); if(p.macroName.empty()) p.macroName=L"Macro";
+            p.macroSteps=JsonStr(block,L"macroSteps");
+            p.sensitivity=std::clamp(JsonInt(block,L"sensitivity",10),1,20);
+            p.wheel=std::clamp(JsonInt(block,L"wheel",0),0,3);
+            if(!p.name.empty()) list.push_back(p);
+        }
+        i=b+1;
+    }
+    if(!list.empty()) g_profiles=list;
+    g_active=std::clamp(JsonInt(t,L"active",0),0,(int)g_profiles.size()-1);
+    g_selected=g_active;
+}
+
+// ---------- acoes / macros ----------
+static void SendVk(int vk,bool down){
+    INPUT in={}; in.type=INPUT_KEYBOARD; in.ki.wVk=(WORD)vk;
+    in.ki.dwFlags= down?0:KEYEVENTF_KEYUP;
+    SendInput(1,&in,sizeof(in));
+}
+static int VkFromToken(std::wstring tok){
+    tok=Lower(tok);
+    if(tok==L"ctrl") return VK_CONTROL;
+    if(tok==L"shift") return VK_SHIFT;
+    if(tok==L"alt") return VK_MENU;
+    if(tok==L"space"||tok==L"espaco") return VK_SPACE;
+    if(tok==L"tab") return VK_TAB;
+    if(tok==L"esc") return VK_ESCAPE;
+    if(tok.size()==1) return VkKeyScanW(tok[0])&0xFF;
+    return 0;
+}
+static void RunMacro(const Profile& p){
+    std::wstring steps=p.macroSteps;
+    std::thread([steps]{
+        size_t i=0;
+        while(i<steps.size()){
+            size_t j=steps.find(L',',i); if(j==std::wstring::npos) j=steps.size();
+            std::wstring tok=steps.substr(i,j-i);
+            // trim
+            while(!tok.empty()&&tok.front()==L' ') tok.erase(tok.begin());
+            while(!tok.empty()&&tok.back()==L' ') tok.pop_back();
+            if(!tok.empty()){
+                bool numeric=true; for(wchar_t c:tok) if(!iswdigit(c)) numeric=false;
+                if(numeric){ Sleep(std::clamp(_wtoi(tok.c_str()),0,5000)); }
+                else { int vk=VkFromToken(tok); if(vk){ SendVk(vk,true); Sleep(30); SendVk(vk,false); } }
+            }
+            i=j+1;
+        }
+    }).detach();
+}
+static bool DoAction(int idx,bool down){
+    if(idx<0||idx>=NACTIONS) return false;
+    int vk=ACTIONS[idx].vk;
+    if(vk==0) return false;                    // nada: deixa passar
+    if(vk==-1){ if(down) RunMacro(g_profiles[g_active]); return true; }
+    SendVk(vk,down);
+    return true;
+}
+static LRESULT CALLBACK MouseHook(int code,WPARAM wp,LPARAM lp){
+    if(code==HC_ACTION && !g_profiles.empty()){
+        auto* ms=(MSLLHOOKSTRUCT*)lp;
+        const Profile& p=g_profiles[g_active];
+        if(wp==WM_XBUTTONDOWN||wp==WM_XBUTTONUP){
+            int btn=HIWORD(ms->mouseData);
+            int idx=(btn==XBUTTON1)?p.side1:p.side2;
+            if(DoAction(idx,wp==WM_XBUTTONDOWN)) return 1;
+        } else if(wp==WM_MOUSEWHEEL && p.wheel!=0 && ms->dwExtraInfo!=0x564D){
+            int delta=(short)HIWORD(ms->mouseData);
+            bool up=delta>0;
+            if(p.wheel==1){ SendVk(up?VK_VOLUME_UP:VK_VOLUME_DOWN,true); SendVk(up?VK_VOLUME_UP:VK_VOLUME_DOWN,false); return 1; }
+            if(p.wheel==2){ SendVk(VK_CONTROL,true);
+                INPUT in={}; in.type=INPUT_MOUSE; in.mi.dwFlags=MOUSEEVENTF_WHEEL; in.mi.mouseData=(DWORD)delta;
+                // reenvia com Ctrl segurado via SendInput (nao passa pelo hook de novo com flag)
+                in.mi.dwExtraInfo=0x564D; SendInput(1,&in,sizeof(in));
+                SendVk(VK_CONTROL,false); return 1; }
+            if(p.wheel==3){ int vk=up?VK_PRIOR:VK_NEXT; SendVk(vk,true); SendVk(vk,false); return 1; }
+        }
+    }
+    return CallNextHookEx(g_hook,code,wp,lp);
+}
+// evita loop: rodas reenviadas com dwExtraInfo 0x564D sao ignoradas acima
+// porque o modo zoom consome e reenvia uma unica vez com Ctrl.
+
+// ---------- perfil automatico ----------
+static std::wstring ForegroundExe(){
+    HWND fg=GetForegroundWindow(); if(!fg) return L"";
+    DWORD pid=0; GetWindowThreadProcessId(fg,&pid);
+    HANDLE h=OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION,FALSE,pid);
+    if(!h) return L"";
+    wchar_t path[MAX_PATH]; DWORD n=MAX_PATH;
+    std::wstring exe;
+    if(QueryFullProcessImageNameW(h,0,path,&n)){
+        exe=path; size_t s=exe.find_last_of(L"\\/"); if(s!=std::wstring::npos) exe=exe.substr(s+1);
+    }
+    CloseHandle(h); return exe;
+}
+static void ApplySensitivity(){
+    if(g_profiles.empty()) return;
+    int v=std::clamp(g_profiles[g_active].sensitivity,1,20);
+    SystemParametersInfoW(SPI_SETMOUSESPEED,0,(PVOID)(INT_PTR)v,SPIF_SENDCHANGE);
+}
+static void SetActive(int idx,bool save=true){
+    if(idx<0||idx>=(int)g_profiles.size()) return;
+    g_active=idx; ApplySensitivity();
+    if(save) SaveConfig();
+    if(g_hwnd) InvalidateRect(g_hwnd,nullptr,FALSE);
+}
+static void PollForeground(){
+    if(!g_autoProfile) return;
+    std::wstring exe=Lower(ForegroundExe());
+    if(exe.empty()||exe==L"velkynsmouse.exe") return;
+    for(size_t i=0;i<g_profiles.size();i++){
+        if(!g_profiles[i].process.empty() && Lower(g_profiles[i].process)==exe){
+            if((int)i!=g_active) SetActive((int)i);
+            return;
+        }
+    }
+}
+
+// ---------- atualizador (GitHub Releases) ----------
+static bool HttpGet(const wchar_t* host,const std::wstring& path,std::string& out,bool follow=true){
+    HINTERNET s=WinHttpOpen(L"VelkynsMouse/1.0",WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY,
+        WINHTTP_NO_PROXY_NAME,WINHTTP_NO_PROXY_BYPASS,0);
+    if(!s) return false;
+    HINTERNET c=WinHttpConnect(s,host,INTERNET_DEFAULT_HTTPS_PORT,0);
+    bool ok=false;
+    if(c){
+        HINTERNET r=WinHttpOpenRequest(c,L"GET",path.c_str(),nullptr,WINHTTP_NO_REFERER,
+            WINHTTP_DEFAULT_ACCEPT_TYPES,WINHTTP_FLAG_SECURE);
+        if(r){
+            const wchar_t* hdr=L"Accept: application/vnd.github+json\r\nUser-Agent: VelkynsMouse\r\n";
+            if(WinHttpSendRequest(r,hdr,(DWORD)-1,nullptr,0,0,0)&&WinHttpReceiveResponse(r,nullptr)){
+                DWORD status=0,sz=sizeof(status);
+                WinHttpQueryHeaders(r,WINHTTP_QUERY_STATUS_CODE|WINHTTP_QUERY_FLAG_NUMBER,
+                    WINHTTP_HEADER_NAME_BY_INDEX,&status,&sz,WINHTTP_NO_HEADER_INDEX);
+                if(status>=300&&status<400&&follow){
+                    wchar_t loc[2048]; DWORD lsz=sizeof(loc);
+                    if(WinHttpQueryHeaders(r,WINHTTP_QUERY_LOCATION,WINHTTP_HEADER_NAME_BY_INDEX,loc,&lsz,WINHTTP_NO_HEADER_INDEX)){
+                        // segue o redirect (github -> storage)
+                        std::wstring u=loc;
+                        size_t p=u.find(L"://"); size_t h=p==std::wstring::npos?0:p+3;
+                        size_t sl=u.find(L'/',h);
+                        std::wstring nh=u.substr(h,sl-h), np=sl==std::wstring::npos?L"/":u.substr(sl);
+                        ok=HttpGet(nh.c_str(),np,out,false);
+                    }
+                } else if(status==200){
+                    char buf[16384]; DWORD read=0; out.clear();
+                    while(WinHttpReadData(r,buf,sizeof(buf),&read)&&read>0) out.append(buf,read);
+                    ok=true;
+                }
+            }
+            WinHttpCloseHandle(r);
+        }
+        WinHttpCloseHandle(c);
+    }
+    WinHttpCloseHandle(s);
+    return ok;
+}
+static std::string Sha256Hex(const std::string& data){
+    BCRYPT_ALG_HANDLE alg=nullptr; BCRYPT_HASH_HANDLE hash=nullptr;
+    if(BCryptOpenAlgorithmProvider(&alg,BCRYPT_SHA256_ALGORITHM,nullptr,0)!=0) return "";
+    DWORD objLen=0,hashLen=0,cb=0;
+    BCryptGetProperty(alg,BCRYPT_OBJECT_LENGTH,(PUCHAR)&objLen,sizeof(objLen),&cb,0);
+    BCryptGetProperty(alg,BCRYPT_HASH_LENGTH,(PUCHAR)&hashLen,sizeof(hashLen),&cb,0);
+    std::vector<BYTE> obj(objLen), digest(hashLen);
+    std::string hex;
+    if(BCryptCreateHash(alg,&hash,obj.data(),objLen,nullptr,0,0)==0){
+        BCryptHashData(hash,(PUCHAR)data.data(),(ULONG)data.size(),0);
+        BCryptFinishHash(hash,digest.data(),hashLen,0);
+        const char* d="0123456789abcdef";
+        for(BYTE b:digest){ hex+=d[b>>4]; hex+=d[b&15]; }
+        BCryptDestroyHash(hash);
+    }
+    BCryptCloseAlgorithmProvider(alg,0);
+    return hex;
+}
+static int CmpVersion(const std::wstring& a,const std::wstring& b){
+    auto parse=[](std::wstring s){ std::vector<int> v; size_t i=0;
+        if(!s.empty()&&(s[0]==L'v'||s[0]==L'V')) s=s.substr(1);
+        while(i<s.size()){ size_t j=s.find(L'.',i); if(j==std::wstring::npos)j=s.size();
+            v.push_back(_wtoi(s.substr(i,j-i).c_str())); i=j+1; } return v; };
+    auto va=parse(a), vb=parse(b);
+    for(size_t i=0;i<std::max(va.size(),vb.size());i++){
+        int x=i<va.size()?va[i]:0, y=i<vb.size()?vb[i]:0;
+        if(x!=y) return x<y?-1:1;
+    } return 0;
+}
+static void CheckUpdate(bool manual){
+    std::thread([manual]{
+        std::string body;
+        auto say=[&](const std::wstring& m){ g_updateMsg=m;
+            if(g_hwnd) PostMessageW(g_hwnd,WM_APP+7,0,0); };
+        if(!HttpGet(UPDATE_API,UPDATE_PATH,body)){
+            if(manual) say(L"Nao consegui verificar agora. Sem internet ou o repositorio ainda nao tem release.");
+            return;
+        }
+        std::wstring t=FromUtf8(body);
+        std::wstring tag=JsonStr(t,L"tag_name");
+        if(tag.empty()){ if(manual) say(L"Nenhuma release publicada ainda."); return; }
+        if(CmpVersion(tag,VERSION)<=0){ if(manual) say(L"Voce ja esta na versao mais nova ("+std::wstring(VERSION)+L")."); return; }
+        // acha URLs dos assets: instalador e sha256
+        std::wstring instUrl, shaUrl;
+        size_t i=0;
+        while(true){
+            size_t p=t.find(L"\"browser_download_url\"",i); if(p==std::wstring::npos) break;
+            std::wstring url=JsonStr(t.substr(p),L"browser_download_url");
+            std::wstring low=Lower(url);
+            if(low.find(L"instalador")!=std::wstring::npos&&low.find(L".exe")!=std::wstring::npos) instUrl=url;
+            if(low.find(L".sha256")!=std::wstring::npos) shaUrl=url;
+            i=p+10;
+        }
+        if(instUrl.empty()){ say(L"Versao "+tag+L" existe, mas sem instalador na release."); return; }
+        if(g_updateMode==1&&!manual){ say(L"Versao "+tag+L" disponivel. Abra Ajustes para atualizar."); return; }
+        if(g_updateMode==0&&!manual) return;
+        say(L"Baixando a versao "+tag+L"...");
+        auto fetch=[&](const std::wstring& u,std::string& o){
+            size_t p=u.find(L"://"); size_t h=p==std::wstring::npos?0:p+3;
+            size_t sl=u.find(L'/',h);
+            return HttpGet(u.substr(h,sl-h).c_str(),u.substr(sl),o);
+        };
+        std::string exeData;
+        if(!fetch(instUrl,exeData)||exeData.size()<100000){ say(L"Falha ao baixar a atualizacao."); return; }
+        if(!shaUrl.empty()){
+            std::string shaBody;
+            if(fetch(shaUrl,shaBody)){
+                std::string want;
+                for(char c:shaBody){ if(isxdigit((unsigned char)c)) want+=(char)tolower(c); if(want.size()==64) break; }
+                if(want.size()==64&&Sha256Hex(exeData)!=want){
+                    say(L"Atualizacao recusada: o hash nao confere."); return;
+                }
+            }
+        }
+        std::wstring tmp=Known(CSIDL_LOCAL_APPDATA)+L"\\VelkynsMouse\\atualizacao.exe";
+        CreateDirectoryW((Known(CSIDL_LOCAL_APPDATA)+L"\\VelkynsMouse").c_str(),nullptr);
+        HANDLE f=CreateFileW(tmp.c_str(),GENERIC_WRITE,0,nullptr,CREATE_ALWAYS,FILE_ATTRIBUTE_NORMAL,nullptr);
+        if(f==INVALID_HANDLE_VALUE){ say(L"Falha ao salvar a atualizacao."); return; }
+        DWORD w=0; WriteFile(f,exeData.data(),(DWORD)exeData.size(),&w,nullptr); CloseHandle(f);
+        say(L"Instalando a versao "+tag+L" (suas configuracoes ficam)...");
+        std::wstring cmd=L"\""+tmp+L"\" /silent /reopen";
+        STARTUPINFOW si={sizeof(si)}; PROCESS_INFORMATION pi={};
+        if(CreateProcessW(nullptr,(LPWSTR)cmd.c_str(),nullptr,nullptr,FALSE,0,nullptr,nullptr,&si,&pi)){
+            CloseHandle(pi.hProcess); CloseHandle(pi.hThread);
+            if(g_hwnd) PostMessageW(g_hwnd,WM_CLOSE,0,0);
+        } else say(L"Falha ao iniciar o instalador da atualizacao.");
+    }).detach();
+}
+
+// ---------- desenho ----------
+static GraphicsPath* RoundRect(float x,float y,float w,float h,float r){
+    auto* p=new GraphicsPath(); r=std::min(r,std::min(w,h)/2);
+    p->AddArc(x,y,r*2,r*2,180,90); p->AddArc(x+w-r*2,y,r*2,r*2,270,90);
+    p->AddArc(x+w-r*2,y+h-r*2,r*2,r*2,0,90); p->AddArc(x,y+h-r*2,r*2,r*2,90,90);
+    p->CloseFigure(); return p;
+}
+static void DrawText(Graphics& g,const std::wstring& t,float size,FontStyle style,Color col,
+                     RectF r,StringAlignment align=StringAlignmentNear,bool serif=false){
+    FontFamily ff(serif?L"Georgia":L"Segoe UI");
+    Font font(&ff,size,style,UnitPixel);
+    SolidBrush br(col); StringFormat sf;
+    sf.SetAlignment(align); sf.SetLineAlignment(StringAlignmentNear);
+    sf.SetTrimming(StringTrimmingEllipsisCharacter);
+    g.DrawString(t.c_str(),-1,&font,r,&sf,&br);
+}
+struct Hit{ RectF r; int id; int arg; };
+static std::vector<Hit> g_hits;
+static void AddHit(float x,float y,float w,float h,int id,int arg=0){ g_hits.push_back({RectF(x,y,w,h),id,arg}); }
+
+// ids de clique
+enum { H_NAV=1,H_PROFILE,H_SIDE1,H_SIDE2,H_MACRO,H_SENS,H_WHEEL,H_NEW,H_DEL,H_PROCESS,
+       H_AUTOPROF,H_AUTOSTART,H_UPDMODE,H_CHECKNOW,H_MACROEDIT,H_MACRONAME };
+
+static bool AutostartOn(){
+    HKEY k; bool on=false;
+    if(RegOpenKeyExW(HKEY_CURRENT_USER,L"Software\\Microsoft\\Windows\\CurrentVersion\\Run",0,KEY_QUERY_VALUE,&k)==ERROR_SUCCESS){
+        on=RegQueryValueExW(k,L"VelkynsMouse",nullptr,nullptr,nullptr,nullptr)==ERROR_SUCCESS;
+        RegCloseKey(k);
+    } return on;
+}
+static void SetAutostart(bool on){
+    HKEY k;
+    if(RegOpenKeyExW(HKEY_CURRENT_USER,L"Software\\Microsoft\\Windows\\CurrentVersion\\Run",0,KEY_SET_VALUE,&k)!=ERROR_SUCCESS) return;
+    if(on){ wchar_t self[MAX_PATH]; GetModuleFileNameW(nullptr,self,MAX_PATH);
+        std::wstring v=std::wstring(L"\"")+self+L"\" /tray";
+        RegSetValueExW(k,L"VelkynsMouse",0,REG_SZ,(BYTE*)v.c_str(),(DWORD)((v.size()+1)*2));
+    } else RegDeleteValueW(k,L"VelkynsMouse");
+    RegCloseKey(k);
+}
+
+static void DrawMouse(Graphics& g,float cx,float cy,float w,float h,int selSide){
+    // halo violeta contido
+    GraphicsPath halo; halo.AddEllipse(cx-w*1.25f,cy-h*0.72f,w*2.5f,h*1.44f);
+    PathGradientBrush hb(&halo);
+    hb.SetCenterColor(Color(34,109,40,217)); hb.SetSurroundColors((Color[]){Color(0,109,40,217)},(INT[]){1});
+    g.FillPath(&hb,&halo);
+    float x=cx-w/2, y=cy-h/2;
+    auto* body=RoundRect(x,y,w,h,w*0.52f);
+    LinearGradientBrush bg(PointF(x,y),PointF(x+w*0.4f,y+h),Color(255,36,33,50),Color(255,13,11,20));
+    g.FillPath(&bg,body);
+    Pen edge(Color(255,51,45,68),1.2f); g.DrawPath(&edge,body);
+    delete body;
+    Pen split(Color(255,62,55,85),1.2f);
+    g.DrawLine(&split,cx,y+2,cx,y+h*0.40f);
+    // rodinha acesa
+    auto* wheel=RoundRect(cx-w*0.045f,y+h*0.15f,w*0.09f,h*0.19f,w*0.045f);
+    LinearGradientBrush wg(PointF(cx,y+h*0.15f),PointF(cx,y+h*0.34f),Color(255,226,214,255),Color(255,124,58,237));
+    g.FillPath(&wg,wheel); delete wheel;
+    // botoes laterais
+    for(int i=0;i<2;i++){
+        float by=y+h*(i==0?0.485f:0.705f);
+        auto* b=RoundRect(x-4,by,6,h*0.18f,3);
+        SolidBrush bb(selSide==i?Color(255,183,166,245):Color(255,62,55,85));
+        g.FillPath(&bb,b); delete b;
+    }
+    // pedestal
+    LinearGradientBrush pg(PointF(cx-w*0.85f,0),PointF(cx+w*0.85f,0),Color(0,76,68,112),Color(0,76,68,112));
+    pg.SetInterpolationColors((Color[]){Color(0,76,68,112),Color(255,76,68,112),Color(0,76,68,112)},
+                             (REAL[]){0,0.5f,1},3);
+    Pen pl(&pg,1.2f);
+    g.DrawLine(&pl,cx-w*0.85f,cy+h/2+26,cx+w*0.85f,cy+h/2+26);
+}
+
+static const wchar_t* NAV[]={L"Perfis",L"Botoes",L"Macros",L"Sensibilidade",L"Rodinha",L"Ajustes"};
+static void Row(Graphics& g,float x,float y,float w,const std::wstring& small,const std::wstring& big,
+                const std::wstring& key,int hitId){
+    Pen line(LineC(),1); g.DrawLine(&line,x,y+54,x+w,y+54);
+    DrawText(g,small,12,FontStyleRegular,Muted(),RectF(x,y+8,w-160,16));
+    DrawText(g,big,16,FontStyleBold,Bone(),RectF(x,y+26,w-160,22));
+    if(!key.empty()){
+        FontFamily ff(L"Segoe UI"); Font font(&ff,13,FontStyleRegular,UnitPixel);
+        RectF meas; g.MeasureString(key.c_str(),-1,&font,RectF(0,0,400,30),&meas);
+        float kw=meas.Width+26;
+        auto* pill=RoundRect(x+w-kw,y+14,kw,30,8);
+        SolidBrush fill(Color(255,17,16,22)); g.FillPath(&fill,pill);
+        Pen edge(Color(255,51,45,68),1); g.DrawPath(&edge,pill); delete pill;
+        DrawText(g,key,13,FontStyleRegular,Color(255,216,212,202),RectF(x+w-kw,y+20,kw,20),StringAlignmentCenter);
+    }
+    if(hitId) AddHit(x,y,w,54,hitId);
+}
+static void PaintMain(Graphics& g,float W,float H){
+    g_hits.clear();
+    SolidBrush bg(Color(255,9,9,11)); g.FillRectangle(&bg,0.0f,0.0f,W,H);
+    // topo
+    Pen line(LineC(),1); g.DrawLine(&line,0.0f,58.0f,W,58.0f);
+    DrawText(g,L"V E L K Y N \u01A7",15,FontStyleRegular,Bone(),RectF(26,20,300,24),StringAlignmentNear,true);
+    DrawText(g,L"\u25CF  Conectado \u00B7 Knup KP-MU021",12,FontStyleRegular,Muted(),RectF(W-326,22,300,20),StringAlignmentFar);
+    // lateral
+    float sideW=168;
+    g.DrawLine(&line,sideW,58.0f,sideW,H-52);
+    for(int i=0;i<6;i++){
+        float y=84+i*46;
+        if(i==g_page){
+            auto* pill=RoundRect(14,y,sideW-28,40,20);
+            SolidBrush fill(Bone()); g.FillPath(&fill,pill); delete pill;
+            DrawText(g,NAV[i],14,FontStyleBold,Color(255,9,9,11),RectF(28,y+10,sideW-50,22));
+        } else {
+            DrawText(g,NAV[i],14,FontStyleRegular,g_hover==100+i?Bone():Muted(),RectF(28,y+10,sideW-50,22));
+        }
+        AddHit(14,y,sideW-28,40,H_NAV,i);
+    }
+    DrawText(g,L"Agora jogando",12,FontStyleRegular,Muted(),RectF(26,H-132,sideW-40,18));
+    std::wstring now=g_profiles.empty()?L"-":g_profiles[g_active].name;
+    DrawText(g,now+L"  \u00B7 perfil ativo",13,FontStyleBold,Bone(),RectF(26,H-112,sideW-40,20));
+    // rodape
+    g.DrawLine(&line,0.0f,H-52,W,H-52);
+    std::wstring foot=std::wstring(L"Perfis automaticos ")+(g_autoProfile?L"ligados":L"desligados")+
+        L"      Precisao do ponteiro desligada      Inicia com o Windows "+(AutostartOn()?L"sim":L"nao")+
+        L"      Versao "+VERSION;
+    DrawText(g,foot,12,FontStyleRegular,Muted(),RectF(26,H-36,W-52,20));
+
+    if(g_profiles.empty()) return;
+    Profile& p=g_profiles[g_selected];
+    float cx=sideW+215, cy=58+(H-110)/2-16;
+    float panelX=sideW+430, panelW=W-panelX-34;
+    // centro: mouse + chamadas
+    g.DrawLine(&line,sideW+406,58.0f,sideW+406,H-52);
+    DrawMouse(g,cx,cy,124,214,0);
+    auto callout=[&](float yy,const wchar_t* lab,const std::wstring& fn,bool sel){
+        DrawText(g,lab,12,FontStyleRegular,sel?Violet():Muted(),RectF(cx-176,yy,92,16),StringAlignmentFar);
+        DrawText(g,fn,12,FontStyleBold,Bone(),RectF(cx-176,yy+17,92,16),StringAlignmentFar);
+        Pen cp(sel?Color(160,139,92,246):Color(255,62,55,85),1);
+        g.DrawLine(&cp,cx-78,yy+12,cx-66,yy+12);
+    };
+    callout(cy+2,L"Lateral 1",ACTIONS[p.side1].label,true);
+    callout(cy+51,L"Lateral 2",ACTIONS[p.side2].label,false);
+    DrawText(g,L"DPI 1600 e cor do RGB",12,FontStyleRegular,Muted(),RectF(cx-140,cy+152,280,18),StringAlignmentCenter);
+    DrawText(g,L"no botao fisico do mouse",12,FontStyleRegular,Muted(),RectF(cx-140,cy+171,280,18),StringAlignmentCenter);
+
+    // direita
+    float y=92;
+    if(g_page==0){
+        DrawText(g,p.name,40,FontStyleRegular,Bone(),RectF(panelX,y,panelW,50),StringAlignmentNear,true);
+        y+=58;
+        DrawText(g,L"Este perfil entra sozinho quando o jogo abre.",13,FontStyleRegular,Muted(),RectF(panelX,y,panelW,20));
+        y+=20;
+        DrawText(g,g_autoProfile?L"Troca automatica ligada.":L"Troca automatica desligada (Ajustes).",
+                 13,FontStyleBold,Violet(),RectF(panelX,y,panelW,20));
+        y+=36;
+        // seletor de perfis em pilula
+        float tx=panelX;
+        auto* track=RoundRect(panelX-5,y-5,panelW+10,44,22);
+        SolidBrush tf(Color(255,17,16,22)); g.FillPath(&tf,track);
+        Pen te(Color(255,34,34,43),1); g.DrawPath(&te,track); delete track;
+        FontFamily ff(L"Segoe UI"); Font font(&ff,13,FontStyleRegular,UnitPixel);
+        for(size_t i=0;i<g_profiles.size();i++){
+            RectF meas; g.MeasureString(g_profiles[i].name.c_str(),-1,&font,RectF(0,0,300,30),&meas);
+            float tw=meas.Width+30;
+            if(tx+tw>panelX+panelW) break;
+            if((int)i==g_selected){
+                auto* pill=RoundRect(tx,y,tw,34,17);
+                SolidBrush fill(Bone()); g.FillPath(&fill,pill); delete pill;
+                DrawText(g,g_profiles[i].name,13,FontStyleBold,Color(255,9,9,11),RectF(tx,y+8,tw,20),StringAlignmentCenter);
+            } else {
+                DrawText(g,g_profiles[i].name,13,FontStyleRegular,Muted(),RectF(tx,y+8,tw,20),StringAlignmentCenter);
+            }
+            AddHit(tx,y,tw,34,H_PROFILE,(int)i);
+            tx+=tw+4;
+        }
+        y+=56;
+        Pen l2(LineC(),1); g.DrawLine(&l2,panelX,y,panelX+panelW,y);
+        Row(g,panelX,y,panelW,L"Botao lateral 1",ACTIONS[p.side1].label==std::wstring(L"Macro do perfil")?p.macroName:ACTIONS[p.side1].label,
+            p.side1==5?L"tecla 4":ACTIONS[p.side1].label,H_SIDE1); y+=54;
+        Row(g,panelX,y,panelW,L"Botao lateral 2",ACTIONS[p.side2].label,
+            p.side2==3?L"Ctrl":ACTIONS[p.side2].label,H_SIDE2); y+=54;
+        Row(g,panelX,y,panelW,L"Macro",p.macroName,L"editar",H_MACRO); y+=54;
+        // sensibilidade com barra
+        Pen l3(LineC(),1); g.DrawLine(&l3,panelX,y+54,panelX+panelW,y+54);
+        DrawText(g,L"Sensibilidade fina",12,FontStyleRegular,Muted(),RectF(panelX,y+8,220,16));
+        DrawText(g,L"Ajuste deste perfil",16,FontStyleBold,Bone(),RectF(panelX,y+26,220,22));
+        float bw=140,bx=panelX+panelW-bw-52;
+        auto* bar=RoundRect(bx,y+26,bw,4,2);
+        SolidBrush bf(Color(255,38,38,49)); g.FillPath(&bf,bar); delete bar;
+        float frac=(p.sensitivity-1)/19.0f;
+        auto* fillb=RoundRect(bx,y+26,bw*frac,4,2);
+        SolidBrush vf(Violet()); g.FillPath(&vf,fillb); delete fillb;
+        DrawText(g,std::to_wstring((int)std::round(frac*100))+L"%",13,FontStyleRegular,Muted(),
+                 RectF(bx+bw+10,y+18,44,20));
+        AddHit(panelX,y,panelW,54,H_SENS); y+=54;
+        Row(g,panelX,y,panelW,L"Rodinha",WHEEL_MODES[p.wheel],L"trocar",H_WHEEL); y+=64;
+        DrawText(g,L"+ Novo perfil",13,FontStyleBold,Violet(),RectF(panelX,y,140,20));
+        AddHit(panelX,y,140,24,H_NEW);
+        DrawText(g,L"Apagar este perfil",13,FontStyleRegular,Muted(),RectF(panelX+160,y,170,20));
+        AddHit(panelX+160,y,170,24,H_DEL);
+        DrawText(g,L"Programa: "+(p.process.empty()?std::wstring(L"(manual)"):p.process)+L"  (clique para editar)",
+                 12,FontStyleRegular,Muted(),RectF(panelX,y+28,panelW,18));
+        AddHit(panelX,y+28,panelW,20,H_PROCESS);
+    } else if(g_page==1){
+        DrawText(g,L"Botoes",36,FontStyleRegular,Bone(),RectF(panelX,y,panelW,46),StringAlignmentNear,true); y+=56;
+        DrawText(g,L"Clique numa linha para trocar a acao do botao, no perfil "+p.name+L".",
+                 13,FontStyleRegular,Muted(),RectF(panelX,y,panelW,36)); y+=44;
+        Pen l2(LineC(),1); g.DrawLine(&l2,panelX,y,panelX+panelW,y);
+        Row(g,panelX,y,panelW,L"Botao lateral 1 (frente)",ACTIONS[p.side1].label,L"trocar",H_SIDE1); y+=54;
+        Row(g,panelX,y,panelW,L"Botao lateral 2 (tras)",ACTIONS[p.side2].label,L"trocar",H_SIDE2); y+=70;
+        DrawText(g,L"DPI e cor do RGB ficam no botao fisico do mouse: nenhum programa",
+                 12,FontStyleRegular,Muted(),RectF(panelX,y,panelW,20)); y+=18;
+        DrawText(g,L"consegue mudar isso no KP-MU021. O resto e daqui.",12,FontStyleRegular,Muted(),RectF(panelX,y,panelW,20));
+    } else if(g_page==2){
+        DrawText(g,L"Macros",36,FontStyleRegular,Bone(),RectF(panelX,y,panelW,46),StringAlignmentNear,true); y+=56;
+        DrawText(g,L"Sequencia de teclas com atrasos, do perfil "+p.name+L".",
+                 13,FontStyleRegular,Muted(),RectF(panelX,y,panelW,20)); y+=36;
+        Pen l2(LineC(),1); g.DrawLine(&l2,panelX,y,panelX+panelW,y);
+        Row(g,panelX,y,panelW,L"Nome da macro",p.macroName,L"editar",H_MACRONAME); y+=54;
+        Row(g,panelX,y,panelW,L"Passos (tecla, atraso em ms, tecla...)",p.macroSteps,L"editar",H_MACROEDIT); y+=70;
+        DrawText(g,L"Exemplo: 4,150,ctrl  =  aperta 4, espera 150 ms, aperta Ctrl.",
+                 12,FontStyleRegular,Muted(),RectF(panelX,y,panelW,20)); y+=18;
+        DrawText(g,L"Para usar, ponha um botao lateral em \"Macro do perfil\" (aba Botoes).",
+                 12,FontStyleRegular,Muted(),RectF(panelX,y,panelW,20));
+    } else if(g_page==3){
+        DrawText(g,L"Sensibilidade",36,FontStyleRegular,Bone(),RectF(panelX,y,panelW,46),StringAlignmentNear,true); y+=56;
+        DrawText(g,L"Velocidade do ponteiro do Windows, por perfil. Clique na barra.",
+                 13,FontStyleRegular,Muted(),RectF(panelX,y,panelW,20)); y+=48;
+        float bw=panelW-70;
+        auto* bar=RoundRect(panelX,y+10,bw,5,2);
+        SolidBrush bf(Color(255,38,38,49)); g.FillPath(&bf,bar); delete bar;
+        float frac=(p.sensitivity-1)/19.0f;
+        auto* fillb=RoundRect(panelX,y+10,bw*frac,5,2);
+        SolidBrush vf(Violet()); g.FillPath(&vf,fillb); delete fillb;
+        auto* knob=RoundRect(panelX+bw*frac-9,y+2,18,18,9);
+        SolidBrush kb(Bone()); g.FillPath(&kb,knob); delete knob;
+        DrawText(g,std::to_wstring(p.sensitivity)+L" de 20",14,FontStyleBold,Bone(),
+                 RectF(panelX+bw+12,y+2,70,20));
+        AddHit(panelX,y-6,bw,34,H_SENS);
+        y+=56;
+        DrawText(g,L"Para mira, DPI baixo no mouse (800 ou 1600) e sensibilidade",
+                 12,FontStyleRegular,Muted(),RectF(panelX,y,panelW,20)); y+=18;
+        DrawText(g,L"ajustada aqui e dentro do jogo. Precisao do ponteiro: desligada.",
+                 12,FontStyleRegular,Muted(),RectF(panelX,y,panelW,20));
+    } else if(g_page==4){
+        DrawText(g,L"Rodinha",36,FontStyleRegular,Bone(),RectF(panelX,y,panelW,46),StringAlignmentNear,true); y+=56;
+        DrawText(g,L"O que a rodinha faz no perfil "+p.name+L". Clique para trocar.",
+                 13,FontStyleRegular,Muted(),RectF(panelX,y,panelW,20)); y+=36;
+        Pen l2(LineC(),1); g.DrawLine(&l2,panelX,y,panelX+panelW,y);
+        Row(g,panelX,y,panelW,L"Modo da rodinha",WHEEL_MODES[p.wheel],L"trocar",H_WHEEL);
+    } else {
+        DrawText(g,L"Ajustes",36,FontStyleRegular,Bone(),RectF(panelX,y,panelW,46),StringAlignmentNear,true); y+=56;
+        Pen l2(LineC(),1); g.DrawLine(&l2,panelX,y,panelX+panelW,y);
+        Row(g,panelX,y,panelW,L"Troca automatica de perfil",g_autoProfile?L"Ligada":L"Desligada",L"alternar",H_AUTOPROF); y+=54;
+        Row(g,panelX,y,panelW,L"Iniciar com o Windows",AutostartOn()?L"Sim":L"Nao",L"alternar",H_AUTOSTART); y+=54;
+        const wchar_t* um[]={L"Desligado",L"So avisar",L"Automatico"};
+        Row(g,panelX,y,panelW,L"Atualizacao pelo GitHub",um[g_updateMode],L"trocar",H_UPDMODE); y+=54;
+        Row(g,panelX,y,panelW,L"Versao atual",VERSION,L"verificar agora",H_CHECKNOW); y+=66;
+        if(!g_updateMsg.empty())
+            DrawText(g,g_updateMsg,12,FontStyleRegular,Violet(),RectF(panelX,y,panelW,44));
+    }
+}
+
+// ---------- splash autoral (~1,2 s) ----------
+static HWND g_splash=nullptr; static int g_splashT=0;
+static LRESULT CALLBACK SplashProc(HWND h,UINT m,WPARAM w,LPARAM l){
+    if(m==WM_TIMER){
+        g_splashT+=16;
+        int a=255;
+        if(g_splashT<320) a=(int)(255*g_splashT/320.0);
+        else if(g_splashT>880) a=(int)(255*std::max(0.0,1-(g_splashT-880)/320.0));
+        SetLayeredWindowAttributes(h,0,(BYTE)std::clamp(a,0,255),LWA_ALPHA);
+        InvalidateRect(h,nullptr,FALSE);
+        if(g_splashT>=1240){ KillTimer(h,1); DestroyWindow(h); g_splash=nullptr;
+            if(g_hwnd&&IsWindowVisible(g_hwnd)) SetForegroundWindow(g_hwnd); }
+        return 0;
+    }
+    if(m==WM_PAINT){
+        PAINTSTRUCT ps; HDC dc=BeginPaint(h,&ps);
+        RECT rc; GetClientRect(h,&rc);
+        Graphics g(dc); g.SetSmoothingMode(SmoothingModeAntiAlias);
+        g.SetTextRenderingHint(TextRenderingHintAntiAlias);
+        SolidBrush bg(Color(255,9,9,11)); g.FillRectangle(&bg,0,0,rc.right,rc.bottom);
+        float cx=rc.right/2.0f, cy=rc.bottom/2.0f-26;
+        double t=std::min(1.0,g_splashT/700.0);
+        double ease=1-pow(1-t,3);
+        // luz violeta contida crescendo
+        float R=(float)(90+150*ease);
+        GraphicsPath halo; halo.AddEllipse(cx-R,cy-R,R*2,R*2);
+        PathGradientBrush hb(&halo);
+        hb.SetCenterColor(Color((int)(70*ease),109,40,217));
+        hb.SetSurroundColors((Color[]){Color(0,109,40,217)},(INT[]){1});
+        g.FillPath(&hb,&halo);
+        // lua crescente
+        float mr=34;
+        SolidBrush moon(Bone((int)(255*ease)));
+        g.FillEllipse(&moon,cx-mr,cy-mr-58,mr*2,mr*2);
+        SolidBrush cut(Color(255,9,9,11));
+        g.FillEllipse(&cut,cx-mr+20,cy-mr-70,mr*2,mr*2);
+        // marca surgindo
+        DrawText(g,L"V E L K Y N \u01A7",30,FontStyleRegular,Bone((int)(255*ease)),
+                 RectF(0,cy+34,(float)rc.right,44),StringAlignmentCenter,true);
+        DrawText(g,L"o ritual do clique",13,FontStyleRegular,Muted((int)(255*ease)),
+                 RectF(0,cy+86,(float)rc.right,22),StringAlignmentCenter);
+        // fio de progresso violeta
+        float bw=180* (float)std::min(1.0,g_splashT/1100.0);
+        Pen pl(Violet((int)(255*ease)),2);
+        g.DrawLine(&pl,cx-bw/2,cy+126,cx+bw/2,cy+126);
+        EndPaint(h,&ps); return 0;
+    }
+    return DefWindowProcW(h,m,w,l);
+}
+static void ShowSplash(){
+    WNDCLASSW wc={}; wc.lpfnWndProc=SplashProc; wc.hInstance=g_inst;
+    wc.lpszClassName=L"VelkynsMouseSplash"; wc.hCursor=LoadCursor(nullptr,IDC_ARROW);
+    RegisterClassW(&wc);
+    int w=560,h=380;
+    int x=(GetSystemMetrics(SM_CXSCREEN)-w)/2, y=(GetSystemMetrics(SM_CYSCREEN)-h)/2;
+    g_splash=CreateWindowExW(WS_EX_LAYERED|WS_EX_TOPMOST|WS_EX_TOOLWINDOW,
+        L"VelkynsMouseSplash",L"",WS_POPUP,x,y,w,h,nullptr,nullptr,g_inst,nullptr);
+    // cantos arredondados
+    HRGN rgn=CreateRoundRectRgn(0,0,w+1,h+1,36,36);
+    SetWindowRgn(g_splash,rgn,TRUE);
+    SetLayeredWindowAttributes(g_splash,0,0,LWA_ALPHA);
+    ShowWindow(g_splash,SW_SHOW);
+    SetTimer(g_splash,1,16,nullptr);
+}
+
+// ---------- dialogo simples de texto ----------
+static std::wstring g_promptResult; static bool g_promptOk=false;
+static HWND g_promptEdit=nullptr;
+static LRESULT CALLBACK PromptProc(HWND h,UINT m,WPARAM w,LPARAM l){
+    if(m==WM_COMMAND){
+        if(LOWORD(w)==IDOK){ wchar_t buf[512]; GetWindowTextW(g_promptEdit,buf,512);
+            g_promptResult=buf; g_promptOk=true; DestroyWindow(h); }
+        if(LOWORD(w)==IDCANCEL){ g_promptOk=false; DestroyWindow(h); }
+        return 0;
+    }
+    if(m==WM_PAINT){
+        PAINTSTRUCT ps; HDC dc=BeginPaint(h,&ps); RECT rc; GetClientRect(h,&rc);
+        Graphics g(dc); g.SetSmoothingMode(SmoothingModeAntiAlias);
+        SolidBrush bg(Color(255,12,12,15)); g.FillRectangle(&bg,0,0,rc.right,rc.bottom);
+        EndPaint(h,&ps); return 0;
+    }
+    if(m==WM_CTLCOLORSTATIC||m==WM_CTLCOLOREDIT){
+        HDC dc=(HDC)w; SetTextColor(dc,RGB(237,234,227)); SetBkColor(dc,RGB(17,16,22));
+        static HBRUSH br=CreateSolidBrush(RGB(17,16,22)); return (LRESULT)br;
+    }
+    return DefWindowProcW(h,m,w,l);
+}
+static bool PromptText(const wchar_t* title,const wchar_t* label,const std::wstring& initial,std::wstring& out){
+    WNDCLASSW wc={}; wc.lpfnWndProc=PromptProc; wc.hInstance=g_inst;
+    wc.lpszClassName=L"VelkynsMousePrompt"; wc.hCursor=LoadCursor(nullptr,IDC_ARROW);
+    RegisterClassW(&wc);
+    RECT pr; GetWindowRect(g_hwnd,&pr);
+    int w=460,h=196;
+    HWND dlg=CreateWindowExW(WS_EX_TOPMOST,L"VelkynsMousePrompt",title,
+        WS_POPUP|WS_CAPTION|WS_SYSMENU,pr.left+(pr.right-pr.left-w)/2,pr.top+(pr.bottom-pr.top-h)/2,
+        w,h,g_hwnd,nullptr,g_inst,nullptr);
+    HFONT font=CreateFontW(-15,0,0,0,FW_NORMAL,FALSE,FALSE,FALSE,DEFAULT_CHARSET,
+        OUT_DEFAULT_PRECIS,CLIP_DEFAULT_PRECIS,CLEARTYPE_QUALITY,DEFAULT_PITCH,L"Segoe UI");
+    HWND lab=CreateWindowW(L"STATIC",label,WS_CHILD|WS_VISIBLE,24,18,w-48,22,dlg,nullptr,g_inst,nullptr);
+    SendMessageW(lab,WM_SETFONT,(WPARAM)font,TRUE);
+    g_promptEdit=CreateWindowExW(WS_EX_CLIENTEDGE,L"EDIT",initial.c_str(),
+        WS_CHILD|WS_VISIBLE|ES_AUTOHSCROLL,24,48,w-48,30,dlg,nullptr,g_inst,nullptr);
+    SendMessageW(g_promptEdit,WM_SETFONT,(WPARAM)font,TRUE);
+    HWND ok=CreateWindowW(L"BUTTON",L"Salvar",WS_CHILD|WS_VISIBLE|BS_DEFPUSHBUTTON,
+        w-216,104,92,34,dlg,(HMENU)IDOK,g_inst,nullptr);
+    HWND ca=CreateWindowW(L"BUTTON",L"Cancelar",WS_CHILD|WS_VISIBLE,
+        w-116,104,92,34,dlg,(HMENU)IDCANCEL,g_inst,nullptr);
+    SendMessageW(ok,WM_SETFONT,(WPARAM)font,TRUE);
+    SendMessageW(ca,WM_SETFONT,(WPARAM)font,TRUE);
+    EnableWindow(g_hwnd,FALSE);
+    ShowWindow(dlg,SW_SHOW); SetForegroundWindow(dlg); SetFocus(g_promptEdit);
+    SendMessageW(g_promptEdit,EM_SETSEL,0,-1);
+    g_promptOk=false;
+    MSG msg;
+    while(IsWindow(dlg)&&GetMessageW(&msg,nullptr,0,0)>0){
+        if(!IsDialogMessageW(dlg,&msg)){ TranslateMessage(&msg); DispatchMessageW(&msg); }
+    }
+    EnableWindow(g_hwnd,TRUE); SetForegroundWindow(g_hwnd);
+    DeleteObject(font);
+    if(g_promptOk) out=g_promptResult;
+    return g_promptOk;
+}
+
+// ---------- janela principal ----------
+static void TrayMenu(){
+    HMENU menu=CreatePopupMenu();
+    AppendMenuW(menu,MF_STRING,1,L"Abrir o Velkyns Mouse");
+    AppendMenuW(menu,MF_SEPARATOR,0,nullptr);
+    for(size_t i=0;i<g_profiles.size();i++)
+        AppendMenuW(menu,MF_STRING|( (int)i==g_active?MF_CHECKED:0),100+i,
+            (L"Perfil: "+g_profiles[i].name).c_str());
+    AppendMenuW(menu,MF_SEPARATOR,0,nullptr);
+    AppendMenuW(menu,MF_STRING,2,L"Sair");
+    POINT pt; GetCursorPos(&pt);
+    SetForegroundWindow(g_hwnd);
+    int cmd=TrackPopupMenu(menu,TPM_RETURNCMD|TPM_RIGHTBUTTON,pt.x,pt.y,0,g_hwnd,nullptr);
+    DestroyMenu(menu);
+    if(cmd==1){ ShowWindow(g_hwnd,SW_SHOW); SetForegroundWindow(g_hwnd); }
+    else if(cmd==2) PostMessageW(g_hwnd,WM_DESTROY,0,0);
+    else if(cmd>=100) SetActive(cmd-100);
+}
+static void HandleHit(int id,int arg,float mx){
+    if(g_profiles.empty()&&id!=H_NEW) return;
+    Profile* p=g_profiles.empty()?nullptr:&g_profiles[g_selected];
+    switch(id){
+    case H_NAV: g_page=arg; break;
+    case H_PROFILE: g_selected=arg; SetActive(arg); break;
+    case H_SIDE1: p->side1=(p->side1+1)%NACTIONS; SaveConfig(); break;
+    case H_SIDE2: p->side2=(p->side2+1)%NACTIONS; SaveConfig(); break;
+    case H_WHEEL: p->wheel=(p->wheel+1)%4; SaveConfig(); break;
+    case H_SENS: {
+        // clique na barra: pagina principal usa metade direita; pagina 3 usa largura toda
+        RECT rc; GetClientRect(g_hwnd,&rc);
+        float W=rc.right/g_scale;
+        float panelX=168+430, panelW=W-panelX-34;
+        float bx,bw;
+        if(g_page==3){ bx=panelX; bw=panelW-70; }
+        else { bw=140; bx=panelX+panelW-bw-52; }
+        float frac=std::clamp((mx-bx)/bw,0.0f,1.0f);
+        p->sensitivity=1+(int)std::round(frac*19);
+        if(g_selected==g_active) ApplySensitivity();
+        SaveConfig(); break; }
+    case H_NEW: { std::wstring name;
+        if(PromptText(L"Novo perfil",L"Nome do perfil (ex.: o nome do jogo):",L"",name)&&!name.empty()){
+            Profile np; np.name=name; g_profiles.push_back(np);
+            g_selected=(int)g_profiles.size()-1; SaveConfig();
+        } break; }
+    case H_DEL:
+        if(g_profiles.size()>1){
+            g_profiles.erase(g_profiles.begin()+g_selected);
+            g_selected=std::max(0,g_selected-1);
+            g_active=std::min(g_active,(int)g_profiles.size()-1);
+            ApplySensitivity(); SaveConfig();
+        } break;
+    case H_PROCESS: { std::wstring v;
+        if(PromptText(L"Programa do perfil",L"Arquivo do programa (ex.: Warframe.x64.exe). Vazio = manual:",p->process,v)){
+            p->process=v; SaveConfig(); } break; }
+    case H_MACRO: case H_MACROEDIT: { std::wstring v;
+        if(PromptText(L"Macro",L"Passos: tecla, atraso em ms, tecla... (ex.: 4,150,ctrl)",p->macroSteps,v)){
+            p->macroSteps=v; SaveConfig(); } break; }
+    case H_MACRONAME: { std::wstring v;
+        if(PromptText(L"Macro",L"Nome da macro:",p->macroName,v)&&!v.empty()){
+            p->macroName=v; SaveConfig(); } break; }
+    case H_AUTOPROF: g_autoProfile=!g_autoProfile; SaveConfig(); break;
+    case H_AUTOSTART: SetAutostart(!AutostartOn()); break;
+    case H_UPDMODE: g_updateMode=(g_updateMode+1)%3; SaveConfig(); break;
+    case H_CHECKNOW: g_updateMsg=L"Verificando..."; CheckUpdate(true); break;
+    }
+    InvalidateRect(g_hwnd,nullptr,FALSE);
+}
+static LRESULT CALLBACK WndProc(HWND h,UINT m,WPARAM w,LPARAM l){
+    switch(m){
+    case WM_PAINT: {
+        PAINTSTRUCT ps; HDC dc=BeginPaint(h,&ps); RECT rc; GetClientRect(h,&rc);
+        HDC mem=CreateCompatibleDC(dc);
+        HBITMAP bmp=CreateCompatibleBitmap(dc,rc.right,rc.bottom);
+        HGDIOBJ old=SelectObject(mem,bmp);
+        Graphics g(mem); g.SetSmoothingMode(SmoothingModeAntiAlias);
+        g.SetTextRenderingHint(TextRenderingHintAntiAlias);
+        g.ScaleTransform(g_scale,g_scale);
+        PaintMain(g,rc.right/g_scale,rc.bottom/g_scale);
+        BitBlt(dc,0,0,rc.right,rc.bottom,mem,0,0,SRCCOPY);
+        SelectObject(mem,old); DeleteObject(bmp); DeleteDC(mem);
+        EndPaint(h,&ps); return 0; }
+    case WM_ERASEBKGND: return 1;
+    case WM_LBUTTONDOWN: {
+        float mx=GET_X_LPARAM(l)/g_scale, my=GET_Y_LPARAM(l)/g_scale;
+        for(auto&hit:g_hits){
+            if(mx>=hit.r.X&&mx<=hit.r.X+hit.r.Width&&my>=hit.r.Y&&my<=hit.r.Y+hit.r.Height){
+                HandleHit(hit.id,hit.arg,mx); break;
+            }
+        } return 0; }
+    case WM_MOUSEMOVE: {
+        float mx=GET_X_LPARAM(l)/g_scale, my=GET_Y_LPARAM(l)/g_scale;
+        int hov=-1;
+        for(auto&hit:g_hits) if(hit.id==H_NAV&&mx>=hit.r.X&&mx<=hit.r.X+hit.r.Width&&
+            my>=hit.r.Y&&my<=hit.r.Y+hit.r.Height) hov=100+hit.arg;
+        if(hov!=g_hover){ g_hover=hov; InvalidateRect(h,nullptr,FALSE); }
+        return 0; }
+    case WM_TIMER:
+        if(w==2) PollForeground();
+        return 0;
+    case WM_APP+7: InvalidateRect(h,nullptr,FALSE); return 0;
+    case WM_APP+8: // bandeja
+        if(l==WM_LBUTTONDBLCLK){ ShowWindow(h,SW_SHOW); SetForegroundWindow(h); }
+        else if(l==WM_RBUTTONUP) TrayMenu();
+        return 0;
+    case WM_CLOSE: ShowWindow(h,SW_HIDE); return 0; // mora na bandeja
+    case WM_DESTROY:
+        SystemParametersInfoW(SPI_SETMOUSESPEED,0,(PVOID)(INT_PTR)g_origSpeed,SPIF_SENDCHANGE);
+        if(g_hook) UnhookWindowsHookEx(g_hook);
+        if(g_trayAdded) Shell_NotifyIconW(NIM_DELETE,&g_tray);
+        PostQuitMessage(0); return 0;
+    }
+    return DefWindowProcW(h,m,w,l);
+}
+int WINAPI wWinMain(HINSTANCE inst,HINSTANCE,LPWSTR cmd,int){
+    g_inst=inst;
+    HANDLE mutex=CreateMutexW(nullptr,TRUE,L"VelkynsMouseSingle");
+    if(GetLastError()==ERROR_ALREADY_EXISTS){
+        HWND other=FindWindowW(L"VelkynsMouse",nullptr);
+        if(other){ ShowWindow(other,SW_SHOW); SetForegroundWindow(other); }
+        return 0;
+    }
+    bool trayOnly=wcsstr(cmd,L"/tray")!=nullptr;
+    ULONG_PTR token; GdiplusStartupInput gi; GdiplusStartup(&token,&gi,nullptr);
+    CoInitializeEx(nullptr,COINIT_APARTMENTTHREADED);
+    SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
+    HDC dc=GetDC(nullptr); g_scale=GetDeviceCaps(dc,LOGPIXELSX)/96.0f; ReleaseDC(nullptr,dc);
+    if(g_scale<1) g_scale=1;
+    LoadConfig();
+    SystemParametersInfoW(SPI_GETMOUSESPEED,0,&g_origSpeed,0);
+    WNDCLASSW wc={}; wc.lpfnWndProc=WndProc; wc.hInstance=inst;
+    wc.lpszClassName=L"VelkynsMouse"; wc.hCursor=LoadCursor(nullptr,IDC_ARROW);
+    wc.hIcon=LoadIconW(inst,MAKEINTRESOURCEW(1));
+    RegisterClassW(&wc);
+    int W=(int)(1120*g_scale), H=(int)(690*g_scale);
+    int x=(GetSystemMetrics(SM_CXSCREEN)-W)/2, y=(GetSystemMetrics(SM_CYSCREEN)-H)/2;
+    g_hwnd=CreateWindowExW(0,L"VelkynsMouse",L"Velkyns Mouse",
+        WS_OVERLAPPED|WS_CAPTION|WS_SYSMENU|WS_MINIMIZEBOX,x,y,W,H,nullptr,nullptr,inst,nullptr);
+    // bandeja
+    g_tray.cbSize=sizeof(g_tray); g_tray.hWnd=g_hwnd; g_tray.uID=1;
+    g_tray.uFlags=NIF_ICON|NIF_MESSAGE|NIF_TIP;
+    g_tray.uCallbackMessage=WM_APP+8;
+    g_tray.hIcon=LoadIconW(inst,MAKEINTRESOURCEW(1));
+    wcscpy_s(g_tray.szTip,L"Velkyns Mouse");
+    g_trayAdded=Shell_NotifyIconW(NIM_ADD,&g_tray)!=FALSE;
+    // hook global dos botoes laterais e rodinha
+    g_hook=SetWindowsHookExW(WH_MOUSE_LL,MouseHook,inst,0);
+    ApplySensitivity();
+    SetTimer(g_hwnd,2,500,nullptr);
+    if(!trayOnly){ ShowSplash(); ShowWindow(g_hwnd,SW_SHOW); }
+    if(g_updateMode!=0) CheckUpdate(false);
+    MSG msg;
+    while(GetMessageW(&msg,nullptr,0,0)>0){ TranslateMessage(&msg); DispatchMessageW(&msg); }
+    CloseHandle(mutex);
+    GdiplusShutdown(token);
+    return 0;
+}
