@@ -1,4 +1,4 @@
-// Velkyns Mouse 1.1.0 - configurador autoral para o Knup KP-MU021
+// Velkyns Mouse 1.1.1 - configurador autoral para o Knup KP-MU021
 // C++ nativo Win32 + GDI+. DPI/RGB do mouse sao físicos (botão do mouse);
 // este app cuida de perfis por programa, botões laterais, macros,
 // sensibilidade fina e rodinha. Sem NSIS, sem framework pesado.
@@ -30,7 +30,7 @@ static void DarkTitle(HWND h){
 #include <atomic>
 using namespace Gdiplus;
 
-static const wchar_t* VERSION = L"1.1.0";
+static const wchar_t* VERSION = L"1.1.1";
 static const wchar_t* UPDATE_API = L"api.github.com";
 static const wchar_t* UPDATE_PATH = L"/repos/eVelkyns/velkyns-mouse/releases/latest";
 
@@ -130,7 +130,7 @@ static int JsonInt(const std::wstring& t,const wchar_t* key,int def){
 static Profile DefaultProfile(){
     Profile d; d.name=L"Padrão"; d.process=L"";
     d.side1=0; d.side2=0; d.wheel=0; d.sensitivity=10; // sem remapeamento, neutro
-    d.macroName=L"Combo rápido"; d.macroSteps=L"4,150,ctrl";
+    d.macroName=L""; d.macroSteps=L"";
     return d;
 }
 static void Defaults(){
@@ -208,7 +208,7 @@ static void LoadConfig(){
         g_profiles.erase(g_profiles.begin()+di);
         g_profiles.insert(g_profiles.begin(),d); }
     { Profile& d=g_profiles[0];
-      d.process=L""; d.side1=0; d.side2=0; d.wheel=0; }
+      d.process=L""; d.side1=0; d.side2=0; d.wheel=0; d.macroName=L""; d.macroSteps=L""; }
     // abertura sempre no Padrao, independente do ultimo perfil usado
     g_active=0; g_selected=0;
 }
@@ -338,7 +338,7 @@ static bool HttpGetUrl(const std::wstring& url,std::string& out,HttpErr& err){
     for(int hop=0;hop<6;hop++){
         std::wstring host,path;
         if(!SplitUrl(cur,host,path)){ err=HttpErr::Resposta; return false; }
-        HINTERNET s=WinHttpOpen(L"VelkynsMouse/1.1.0",WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY,
+        HINTERNET s=WinHttpOpen(L"VelkynsMouse/1.1.1",WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY,
             WINHTTP_NO_PROXY_NAME,WINHTTP_NO_PROXY_BYPASS,0);
         if(!s){ err=HttpErr::Conexao; return false; }
         WinHttpSetTimeouts(s,5000,5000,10000,15000);
@@ -352,7 +352,7 @@ static bool HttpGetUrl(const std::wstring& url,std::string& out,HttpErr& err){
                 // enxergar o destino final (github.com -> CDN de download).
                 DWORD policy=WINHTTP_OPTION_REDIRECT_POLICY_NEVER;
                 WinHttpSetOption(r,WINHTTP_OPTION_REDIRECT_POLICY,&policy,sizeof(policy));
-                const wchar_t* hdr=L"Accept: application/vnd.github+json\r\nUser-Agent: VelkynsMouse/1.1.0\r\n";
+                const wchar_t* hdr=L"Accept: application/vnd.github+json\r\nUser-Agent: VelkynsMouse/1.1.1\r\n";
                 if(WinHttpSendRequest(r,hdr,(DWORD)-1,nullptr,0,0,0)&&WinHttpReceiveResponse(r,nullptr)){
                     DWORD status=0,sz=sizeof(status);
                     WinHttpQueryHeaders(r,WINHTTP_QUERY_STATUS_CODE|WINHTTP_QUERY_FLAG_NUMBER,
@@ -667,9 +667,9 @@ static void PaintMain(Graphics& g,float W,float H){
     if(g_page==0){
         DrawText(g,p.name,40,FontStyleRegular,Bone(),RectF(panelX,y,panelW,50),StringAlignmentNear,true);
         y+=58;
-        DrawText(g,L"Este perfil entra sozinho quando o jogo abre.",13,FontStyleRegular,Muted(),RectF(panelX,y,panelW,20));
+        DrawText(g,g_selected==0?L"Perfil sem configuração, carregado ao abrir o app.":L"Este perfil entra sozinho quando o jogo abre.",13,FontStyleRegular,Muted(),RectF(panelX,y,panelW,20));
         y+=20;
-        DrawText(g,g_autoProfile?L"Troca automática ligada.":L"Troca automática desligada (Ajustes).",
+        DrawText(g,g_selected==0?L"Botões, rodinha e sensibilidade originais.":(g_autoProfile?L"Troca automática ligada.":L"Troca automática desligada (Ajustes)."),
                  13,FontStyleBold,Violet(),RectF(panelX,y,panelW,20));
         y+=36;
         // seletor de perfis em pilula
@@ -711,21 +711,24 @@ static void PaintMain(Graphics& g,float W,float H){
             p.side1==5?L"tecla 4":ACTIONS[p.side1].label,H_SIDE1); y+=54;
         Row(g,panelX,y,panelW,L"Botão lateral 2",ACTIONS[p.side2].label,
             p.side2==3?L"Ctrl":ACTIONS[p.side2].label,H_SIDE2); y+=54;
-        Row(g,panelX,y,panelW,L"Macro",p.macroName,L"editar",H_MACRO); y+=54;
+        Row(g,panelX,y,panelW,L"Macro",g_selected==0?std::wstring(L"Sem macro"):p.macroName,g_selected==0?std::wstring(L""):std::wstring(L"editar"),g_selected==0?0:H_MACRO); y+=54;
         // sensibilidade com barra
         Pen l3(LineC(),1); g.DrawLine(&l3,panelX,y+54,panelX+panelW,y+54);
-        DrawText(g,L"Sensibilidade fina",12,FontStyleRegular,Muted(),RectF(panelX,y+8,220,16));
-        DrawText(g,L"Ajuste deste perfil",16,FontStyleBold,Bone(),RectF(panelX,y+26,220,22));
+        DrawText(g,g_selected==0?L"Sensibilidade":L"Sensibilidade fina",12,FontStyleRegular,Muted(),RectF(panelX,y+8,260,16));
+        DrawText(g,g_selected==0?L"Neutra (original do Windows)":L"Ajuste deste perfil",16,FontStyleBold,Bone(),RectF(panelX,y+26,320,22));
         float bw=140,bx=panelX+panelW-bw-52;
         auto* bar=RoundRect(bx,y+26,bw,4,2);
         SolidBrush bf(Color(255,38,38,49)); g.FillPath(&bf,bar); delete bar;
         if(g_sensShown<0) g_sensShown=p.sensitivity;
         float frac=(g_sensShown-1)/19.0f;
-        auto* fillb=RoundRect(bx,y+26,bw*frac,4,2);
-        SolidBrush vf(Violet()); g.FillPath(&vf,fillb); delete fillb;
-        DrawText(g,std::to_wstring((int)std::round(frac*100))+L"%",13,FontStyleRegular,Muted(),
-                 RectF(bx+bw+10,y+18,44,20));
-        AddHit(panelX,y,panelW,54,H_SENS); y+=54;
+        if(g_selected!=0){
+            auto* fillb=RoundRect(bx,y+26,bw*frac,4,2);
+            SolidBrush vf(Violet()); g.FillPath(&vf,fillb); delete fillb;
+            DrawText(g,std::to_wstring((int)std::round(frac*100))+L"%",13,FontStyleRegular,Muted(),
+                     RectF(bx+bw+10,y+18,44,20));
+            AddHit(panelX,y,panelW,54,H_SENS);
+        }
+        y+=54;
         Row(g,panelX,y,panelW,L"Rodinha",WHEEL_MODES[p.wheel],L"trocar",H_WHEEL); y+=64;
         DrawText(g,L"+ Novo perfil",13,FontStyleBold,Violet(),RectF(panelX,y,140,20));
         AddHit(panelX,y,140,24,H_NEW);
@@ -750,35 +753,35 @@ static void PaintMain(Graphics& g,float W,float H){
         DrawText(g,L"consegue mudar isso no KP-MU021. O resto é daqui.",12,FontStyleRegular,Muted(),RectF(panelX,y,panelW,20));
     } else if(g_page==2){
         DrawText(g,L"Macros",36,FontStyleRegular,Bone(),RectF(panelX,y,panelW,46),StringAlignmentNear,true); y+=56;
-        DrawText(g,L"Sequência de teclas com atrasos, do perfil "+p.name+L".",
+        DrawText(g,g_selected==0?std::wstring(L"O perfil Padrão não tem macro."):L"Sequência de teclas com atrasos, do perfil "+p.name+L".",
                  13,FontStyleRegular,Muted(),RectF(panelX,y,panelW,20)); y+=36;
         Pen l2(LineC(),1); g.DrawLine(&l2,panelX,y,panelX+panelW,y);
-        Row(g,panelX,y,panelW,L"Nome da macro",p.macroName,L"editar",H_MACRONAME); y+=54;
-        Row(g,panelX,y,panelW,L"Passos (tecla, atraso em ms, tecla...)",p.macroSteps,L"editar",H_MACROEDIT); y+=70;
+        Row(g,panelX,y,panelW,L"Nome da macro",g_selected==0?std::wstring(L"Sem macro"):p.macroName,g_selected==0?std::wstring(L""):std::wstring(L"editar"),g_selected==0?0:H_MACRONAME); y+=54;
+        Row(g,panelX,y,panelW,L"Passos (tecla, atraso em ms, tecla...)",g_selected==0?std::wstring(L"Nada"):p.macroSteps,g_selected==0?std::wstring(L""):std::wstring(L"editar"),g_selected==0?0:H_MACROEDIT); y+=70;
         DrawText(g,L"Exemplo: 4,150,ctrl  =  aperta 4, espera 150 ms, aperta Ctrl.",
                  12,FontStyleRegular,Muted(),RectF(panelX,y,panelW,20)); y+=18;
         DrawText(g,L"Para usar, ponha um botão lateral em \"Macro do perfil\" (aba Botões).",
                  12,FontStyleRegular,Muted(),RectF(panelX,y,panelW,20));
     } else if(g_page==3){
         DrawText(g,L"Sensibilidade",36,FontStyleRegular,Bone(),RectF(panelX,y,panelW,46),StringAlignmentNear,true); y+=56;
-        DrawText(g,L"Velocidade do ponteiro do Windows, por perfil. Clique na barra.",
+        DrawText(g,g_selected==0?L"No perfil Padrão ela é neutra: a velocidade original do Windows, sem ajuste.":L"Velocidade do ponteiro do Windows, por perfil. Clique na barra.",
                  13,FontStyleRegular,Muted(),RectF(panelX,y,panelW,20)); y+=48;
         float bw=panelW-70;
         auto* bar=RoundRect(panelX,y+10,bw,5,2);
         SolidBrush bf(Color(255,38,38,49)); g.FillPath(&bf,bar); delete bar;
         if(g_sensShown<0) g_sensShown=p.sensitivity;
         float frac=(g_sensShown-1)/19.0f;
-        auto* fillb=RoundRect(panelX,y+10,bw*frac,5,2);
-        SolidBrush vf(Violet()); g.FillPath(&vf,fillb); delete fillb;
+        if(g_selected!=0){ auto* fillb=RoundRect(panelX,y+10,bw*frac,5,2);
+        SolidBrush vf(Violet()); g.FillPath(&vf,fillb); delete fillb; }
         float kr=(g_dragSens||g_hover==H_SENS*100)?11.0f:9.0f;
         if(g_dragSens){ GraphicsPath gh; gh.AddEllipse(panelX+bw*frac-22.0f,y-9.0f,44.0f,44.0f);
             PathGradientBrush gb(&gh); gb.SetCenterColor(Color(110,139,92,246));
             gb.SetSurroundColors((Color[]){Color(0,139,92,246)},(INT[]){1}); g.FillPath(&gb,&gh); }
-        auto* knob=RoundRect(panelX+bw*frac-kr,y+11-kr,kr*2,kr*2,kr);
-        SolidBrush kb(Bone()); g.FillPath(&kb,knob); delete knob;
-        DrawText(g,std::to_wstring(p.sensitivity)+L" de 20",14,FontStyleBold,Bone(),
-                 RectF(panelX+bw+12,y+2,70,20));
-        AddHit(panelX,y-6,bw,34,H_SENS);
+        if(g_selected!=0){ auto* knob=RoundRect(panelX+bw*frac-kr,y+11-kr,kr*2,kr*2,kr);
+        SolidBrush kb(Bone()); g.FillPath(&kb,knob); delete knob; }
+        DrawText(g,g_selected==0?std::wstring(L"Neutra"):std::to_wstring(p.sensitivity)+L" de 20",14,FontStyleBold,Bone(),
+                 RectF(panelX+bw+12,y+2,90,20));
+        if(g_selected!=0) AddHit(panelX,y-6,bw,34,H_SENS);
         y+=56;
         DrawText(g,L"Para mira, DPI baixo no mouse (800 ou 1600) e sensibilidade",
                  12,FontStyleRegular,Muted(),RectF(panelX,y,panelW,20)); y+=18;
