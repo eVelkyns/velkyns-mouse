@@ -1,6 +1,6 @@
-// Velkyns Mouse 1.0 - configurador autoral para o Knup KP-MU021
-// C++ nativo Win32 + GDI+. DPI/RGB do mouse sao fisicos (botao do mouse);
-// este app cuida de perfis por programa, botoes laterais, macros,
+// Velkyns Mouse 1.0.1 - configurador autoral para o Knup KP-MU021
+// C++ nativo Win32 + GDI+. DPI/RGB do mouse sao físicos (botão do mouse);
+// este app cuida de perfis por programa, botões laterais, macros,
 // sensibilidade fina e rodinha. Sem NSIS, sem framework pesado.
 #define WINVER 0x0A00
 #define _WIN32_WINNT 0x0A00
@@ -14,6 +14,14 @@
 #include <winhttp.h>
 #include <bcrypt.h>
 #include <gdiplus.h>
+
+#include <dwmapi.h>
+// titulo escuro do Windows (sem barra branca quebrando o visual)
+static void DarkTitle(HWND h){
+    BOOL on=TRUE;
+    if(FAILED(DwmSetWindowAttribute(h,20,&on,sizeof(on))))
+        DwmSetWindowAttribute(h,19,&on,sizeof(on));
+}
 #include <string>
 #include <vector>
 #include <algorithm>
@@ -21,37 +29,37 @@
 #include <thread>
 using namespace Gdiplus;
 
-static const wchar_t* VERSION = L"1.0.0";
+static const wchar_t* VERSION = L"1.0.1";
 static const wchar_t* UPDATE_API = L"api.github.com";
 static const wchar_t* UPDATE_PATH = L"/repos/eVelkyns/velkyns-mouse/releases/latest";
 
 // ---------- modelo ----------
 struct Profile {
-    std::wstring name = L"Padrao";
+    std::wstring name = L"Padrão";
     std::wstring process;          // exe que ativa o perfil (vazio = manual)
-    int side1 = 5;                 // indice em ACTIONS
+    int side1 = 5;                 // índice em ACTIONS
     int side2 = 3;
-    std::wstring macroName = L"Combo rapido";
+    std::wstring macroName = L"Combo rápido";
     std::wstring macroSteps = L"4,150,ctrl"; // tecla,atrasoMs,tecla...
     int sensitivity = 13;          // 1..20 (velocidade do ponteiro do Windows)
-    int wheel = 0;                 // 0 padrao, 1 volume, 2 zoom, 3 pagina
+    int wheel = 0;                 // 0 padrão, 1 volume, 2 zoom, 3 pagina
 };
 struct Action { const wchar_t* label; int vk; }; // vk -1 = macro, 0 = nada
 static const Action ACTIONS[] = {
     {L"Nada",0},{L"Tecla 1",'1'},{L"Tecla 2",'2'},{L"Ctrl",VK_CONTROL},
-    {L"Shift",VK_SHIFT},{L"Tecla 4",'4'},{L"Tecla 5",'5'},{L"Espaco",VK_SPACE},
+    {L"Shift",VK_SHIFT},{L"Tecla 4",'4'},{L"Tecla 5",'5'},{L"Espaço",VK_SPACE},
     {L"Q",'Q'},{L"E",'E'},{L"R",'R'},{L"F",'F'},{L"Tab",VK_TAB},
     {L"Esc",VK_ESCAPE},{L"Alt",VK_MENU},{L"Macro do perfil",-1},
 };
 static const int NACTIONS = sizeof(ACTIONS)/sizeof(ACTIONS[0]);
-static const wchar_t* WHEEL_MODES[] = {L"Trocar de arma (padrao)",L"Volume",L"Zoom (Ctrl + rodinha)",L"Pagina acima/abaixo"};
+static const wchar_t* WHEEL_MODES[] = {L"Trocar de arma (padrão)",L"Volume",L"Zoom (Ctrl + rodinha)",L"Página acima/abaixo"};
 
 static std::vector<Profile> g_profiles;
 static int g_active = 0;           // perfil aplicado agora
 static int g_selected = 0;         // perfil aberto na tela
-static int g_page = 0;             // 0 Perfis 1 Botoes 2 Macros 3 Sensibilidade 4 Rodinha 5 Ajustes
+static int g_page = 0;             // 0 Perfis 1 Botões 2 Macros 3 Sensibilidade 4 Rodinha 5 Ajustes
 static bool g_autoProfile = true;
-static int g_updateMode = 1;       // 0 desligado 1 so avisar 2 automatico
+static int g_updateMode = 1;       // 0 desligado 1 só avisar 2 automático
 static std::wstring g_updateMsg;
 static int g_origSpeed = 10;
 static HINSTANCE g_inst=nullptr; static HWND g_hwnd=nullptr;
@@ -84,7 +92,7 @@ static std::wstring Lower(std::wstring s){ for(auto&c:s) c=towlower(c); return s
 static std::wstring JsonEsc(const std::wstring& s){
     std::wstring o; for(wchar_t c:s){ if(c==L'"'||c==L'\\') o+=L'\\'; o+=c; } return o;
 }
-// extrai "chave": "valor" ou numero de um trecho
+// extrai "chave": "valor" ou número de um trecho
 static std::wstring JsonStr(const std::wstring& t,const wchar_t* key){
     std::wstring k=std::wstring(L"\"")+key+L"\"";
     size_t p=t.find(k); if(p==std::wstring::npos) return L"";
@@ -168,7 +176,7 @@ static void LoadConfig(){
     g_selected=g_active;
 }
 
-// ---------- acoes / macros ----------
+// ---------- ações / macros ----------
 static void SendVk(int vk,bool down){
     INPUT in={}; in.type=INPUT_KEYBOARD; in.ki.wVk=(WORD)vk;
     in.ki.dwFlags= down?0:KEYEVENTF_KEYUP;
@@ -179,7 +187,7 @@ static int VkFromToken(std::wstring tok){
     if(tok==L"ctrl") return VK_CONTROL;
     if(tok==L"shift") return VK_SHIFT;
     if(tok==L"alt") return VK_MENU;
-    if(tok==L"space"||tok==L"espaco") return VK_SPACE;
+    if(tok==L"space"||tok==L"espaco"||tok==L"espaço") return VK_SPACE;
     if(tok==L"tab") return VK_TAB;
     if(tok==L"esc") return VK_ESCAPE;
     if(tok.size()==1) return VkKeyScanW(tok[0])&0xFF;
@@ -226,7 +234,7 @@ static LRESULT CALLBACK MouseHook(int code,WPARAM wp,LPARAM lp){
             if(p.wheel==1){ SendVk(up?VK_VOLUME_UP:VK_VOLUME_DOWN,true); SendVk(up?VK_VOLUME_UP:VK_VOLUME_DOWN,false); return 1; }
             if(p.wheel==2){ SendVk(VK_CONTROL,true);
                 INPUT in={}; in.type=INPUT_MOUSE; in.mi.dwFlags=MOUSEEVENTF_WHEEL; in.mi.mouseData=(DWORD)delta;
-                // reenvia com Ctrl segurado via SendInput (nao passa pelo hook de novo com flag)
+                // reenvia com Ctrl segurado via SendInput (não passa pelo hook de novo com flag)
                 in.mi.dwExtraInfo=0x564D; SendInput(1,&in,sizeof(in));
                 SendVk(VK_CONTROL,false); return 1; }
             if(p.wheel==3){ int vk=up?VK_PRIOR:VK_NEXT; SendVk(vk,true); SendVk(vk,false); return 1; }
@@ -235,9 +243,9 @@ static LRESULT CALLBACK MouseHook(int code,WPARAM wp,LPARAM lp){
     return CallNextHookEx(g_hook,code,wp,lp);
 }
 // evita loop: rodas reenviadas com dwExtraInfo 0x564D sao ignoradas acima
-// porque o modo zoom consome e reenvia uma unica vez com Ctrl.
+// porque o modo zoom consome e reenvia uma única vez com Ctrl.
 
-// ---------- perfil automatico ----------
+// ---------- perfil automático ----------
 static std::wstring ForegroundExe(){
     HWND fg=GetForegroundWindow(); if(!fg) return L"";
     DWORD pid=0; GetWindowThreadProcessId(fg,&pid);
@@ -275,7 +283,7 @@ static void PollForeground(){
 
 // ---------- atualizador (GitHub Releases) ----------
 static bool HttpGet(const wchar_t* host,const std::wstring& path,std::string& out,bool follow=true){
-    HINTERNET s=WinHttpOpen(L"VelkynsMouse/1.0",WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY,
+    HINTERNET s=WinHttpOpen(L"VelkynsMouse/1.0.1",WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY,
         WINHTTP_NO_PROXY_NAME,WINHTTP_NO_PROXY_BYPASS,0);
     if(!s) return false;
     HINTERNET c=WinHttpConnect(s,host,INTERNET_DEFAULT_HTTPS_PORT,0);
@@ -347,13 +355,13 @@ static void CheckUpdate(bool manual){
         auto say=[&](const std::wstring& m){ g_updateMsg=m;
             if(g_hwnd) PostMessageW(g_hwnd,WM_APP+7,0,0); };
         if(!HttpGet(UPDATE_API,UPDATE_PATH,body)){
-            if(manual) say(L"Nao consegui verificar agora. Sem internet ou o repositorio ainda nao tem release.");
+            if(manual) say(L"Não consegui verificar agora. Sem internet ou o repositório ainda não tem release.");
             return;
         }
         std::wstring t=FromUtf8(body);
         std::wstring tag=JsonStr(t,L"tag_name");
         if(tag.empty()){ if(manual) say(L"Nenhuma release publicada ainda."); return; }
-        if(CmpVersion(tag,VERSION)<=0){ if(manual) say(L"Voce ja esta na versao mais nova ("+std::wstring(VERSION)+L")."); return; }
+        if(CmpVersion(tag,VERSION)<=0){ if(manual) say(L"Você já está na versão mais nova ("+std::wstring(VERSION)+L")."); return; }
         // acha URLs dos assets: instalador e sha256
         std::wstring instUrl, shaUrl;
         size_t i=0;
@@ -365,39 +373,39 @@ static void CheckUpdate(bool manual){
             if(low.find(L".sha256")!=std::wstring::npos) shaUrl=url;
             i=p+10;
         }
-        if(instUrl.empty()){ say(L"Versao "+tag+L" existe, mas sem instalador na release."); return; }
-        if(g_updateMode==1&&!manual){ say(L"Versao "+tag+L" disponivel. Abra Ajustes para atualizar."); return; }
+        if(instUrl.empty()){ say(L"Versão "+tag+L" existe, mas sem instalador na release."); return; }
+        if(g_updateMode==1&&!manual){ say(L"Versão "+tag+L" disponível. Abra Ajustes para atualizar."); return; }
         if(g_updateMode==0&&!manual) return;
-        say(L"Baixando a versao "+tag+L"...");
+        say(L"Baixando a versão "+tag+L"...");
         auto fetch=[&](const std::wstring& u,std::string& o){
             size_t p=u.find(L"://"); size_t h=p==std::wstring::npos?0:p+3;
             size_t sl=u.find(L'/',h);
             return HttpGet(u.substr(h,sl-h).c_str(),u.substr(sl),o);
         };
         std::string exeData;
-        if(!fetch(instUrl,exeData)||exeData.size()<100000){ say(L"Falha ao baixar a atualizacao."); return; }
+        if(!fetch(instUrl,exeData)||exeData.size()<100000){ say(L"Falha ao baixar a atualização."); return; }
         if(!shaUrl.empty()){
             std::string shaBody;
             if(fetch(shaUrl,shaBody)){
                 std::string want;
                 for(char c:shaBody){ if(isxdigit((unsigned char)c)) want+=(char)tolower(c); if(want.size()==64) break; }
                 if(want.size()==64&&Sha256Hex(exeData)!=want){
-                    say(L"Atualizacao recusada: o hash nao confere."); return;
+                    say(L"Atualização recusada: o hash não confere."); return;
                 }
             }
         }
-        std::wstring tmp=Known(CSIDL_LOCAL_APPDATA)+L"\\VelkynsMouse\\atualizacao.exe";
+        std::wstring tmp=Known(CSIDL_LOCAL_APPDATA)+L"\\VelkynsMouse\\atualização.exe";
         CreateDirectoryW((Known(CSIDL_LOCAL_APPDATA)+L"\\VelkynsMouse").c_str(),nullptr);
         HANDLE f=CreateFileW(tmp.c_str(),GENERIC_WRITE,0,nullptr,CREATE_ALWAYS,FILE_ATTRIBUTE_NORMAL,nullptr);
-        if(f==INVALID_HANDLE_VALUE){ say(L"Falha ao salvar a atualizacao."); return; }
+        if(f==INVALID_HANDLE_VALUE){ say(L"Falha ao salvar a atualização."); return; }
         DWORD w=0; WriteFile(f,exeData.data(),(DWORD)exeData.size(),&w,nullptr); CloseHandle(f);
-        say(L"Instalando a versao "+tag+L" (suas configuracoes ficam)...");
+        say(L"Instalando a versão "+tag+L" (suas configurações ficam)...");
         std::wstring cmd=L"\""+tmp+L"\" /silent /reopen";
         STARTUPINFOW si={sizeof(si)}; PROCESS_INFORMATION pi={};
         if(CreateProcessW(nullptr,(LPWSTR)cmd.c_str(),nullptr,nullptr,FALSE,0,nullptr,nullptr,&si,&pi)){
             CloseHandle(pi.hProcess); CloseHandle(pi.hThread);
             if(g_hwnd) PostMessageW(g_hwnd,WM_CLOSE,0,0);
-        } else say(L"Falha ao iniciar o instalador da atualizacao.");
+        } else say(L"Falha ao iniciar o instalador da atualização.");
     }).detach();
 }
 
@@ -446,25 +454,27 @@ static void DrawMouse(Graphics& g,float cx,float cy,float w,float h,int selSide)
     // halo violeta contido
     GraphicsPath halo; halo.AddEllipse(cx-w*1.25f,cy-h*0.72f,w*2.5f,h*1.44f);
     PathGradientBrush hb(&halo);
-    hb.SetCenterColor(Color(34,109,40,217)); hb.SetSurroundColors((Color[]){Color(0,109,40,217)},(INT[]){1});
+    hb.SetCenterColor(Color(52,109,40,217)); hb.SetSurroundColors((Color[]){Color(0,109,40,217)},(INT[]){1});
     g.FillPath(&hb,&halo);
     float x=cx-w/2, y=cy-h/2;
     auto* body=RoundRect(x,y,w,h,w*0.52f);
-    LinearGradientBrush bg(PointF(x,y),PointF(x+w*0.4f,y+h),Color(255,36,33,50),Color(255,13,11,20));
+    LinearGradientBrush bg(PointF(x,y),PointF(x+w*0.4f,y+h),Color(255,58,52,80),Color(255,24,20,38));
     g.FillPath(&bg,body);
-    Pen edge(Color(255,51,45,68),1.2f); g.DrawPath(&edge,body);
+    Pen edge(Color(255,112,100,148),1.8f); g.DrawPath(&edge,body);
+    auto* inner=RoundRect(x+7,y+7,w-14,h-14,w*0.48f);
+    Pen rim(Color(70,237,234,227),1.0f); g.DrawPath(&rim,inner); delete inner;
     delete body;
-    Pen split(Color(255,62,55,85),1.2f);
+    Pen split(Color(255,104,94,138),1.4f);
     g.DrawLine(&split,cx,y+2,cx,y+h*0.40f);
     // rodinha acesa
     auto* wheel=RoundRect(cx-w*0.045f,y+h*0.15f,w*0.09f,h*0.19f,w*0.045f);
     LinearGradientBrush wg(PointF(cx,y+h*0.15f),PointF(cx,y+h*0.34f),Color(255,226,214,255),Color(255,124,58,237));
     g.FillPath(&wg,wheel); delete wheel;
-    // botoes laterais
+    // botões laterais
     for(int i=0;i<2;i++){
         float by=y+h*(i==0?0.485f:0.705f);
-        auto* b=RoundRect(x-4,by,6,h*0.18f,3);
-        SolidBrush bb(selSide==i?Color(255,183,166,245):Color(255,62,55,85));
+        auto* b=RoundRect(x-5,by,8,h*0.18f,4);
+        SolidBrush bb(selSide==i?Color(255,183,166,245):Color(255,104,94,138));
         g.FillPath(&bb,b); delete b;
     }
     // pedestal
@@ -475,7 +485,7 @@ static void DrawMouse(Graphics& g,float cx,float cy,float w,float h,int selSide)
     g.DrawLine(&pl,cx-w*0.85f,cy+h/2+26,cx+w*0.85f,cy+h/2+26);
 }
 
-static const wchar_t* NAV[]={L"Perfis",L"Botoes",L"Macros",L"Sensibilidade",L"Rodinha",L"Ajustes"};
+static const wchar_t* NAV[]={L"Perfis",L"Botões",L"Macros",L"Sensibilidade",L"Rodinha",L"Ajustes"};
 static void Row(Graphics& g,float x,float y,float w,const std::wstring& small,const std::wstring& big,
                 const std::wstring& key,int hitId){
     Pen line(LineC(),1); g.DrawLine(&line,x,y+54,x+w,y+54);
@@ -513,14 +523,15 @@ static void PaintMain(Graphics& g,float W,float H){
         }
         AddHit(14,y,sideW-28,40,H_NAV,i);
     }
-    DrawText(g,L"Agora jogando",12,FontStyleRegular,Muted(),RectF(26,H-132,sideW-40,18));
+    DrawText(g,L"Agora jogando",12,FontStyleRegular,Muted(),RectF(26,H-152,sideW-40,18));
     std::wstring now=g_profiles.empty()?L"-":g_profiles[g_active].name;
-    DrawText(g,now+L"  \u00B7 perfil ativo",13,FontStyleBold,Bone(),RectF(26,H-112,sideW-40,20));
+    DrawText(g,now,14,FontStyleBold,Bone(),RectF(26,H-132,sideW-40,20));
+    DrawText(g,L"perfil ativo",12,FontStyleRegular,Violet(),RectF(26,H-110,sideW-40,18));
     // rodape
     g.DrawLine(&line,0.0f,H-52,W,H-52);
-    std::wstring foot=std::wstring(L"Perfis automaticos ")+(g_autoProfile?L"ligados":L"desligados")+
-        L"      Precisao do ponteiro desligada      Inicia com o Windows "+(AutostartOn()?L"sim":L"nao")+
-        L"      Versao "+VERSION;
+    std::wstring foot=std::wstring(L"Perfis automáticos ")+(g_autoProfile?L"ligados":L"desligados")+
+        L"      Precisão do ponteiro desligada      Inicia com o Windows "+(AutostartOn()?L"sim":L"não")+
+        L"      Versão "+VERSION;
     DrawText(g,foot,12,FontStyleRegular,Muted(),RectF(26,H-36,W-52,20));
 
     if(g_profiles.empty()) return;
@@ -529,17 +540,17 @@ static void PaintMain(Graphics& g,float W,float H){
     float panelX=sideW+430, panelW=W-panelX-34;
     // centro: mouse + chamadas
     g.DrawLine(&line,sideW+406,58.0f,sideW+406,H-52);
-    DrawMouse(g,cx,cy,124,214,0);
+    DrawMouse(g,cx,cy,150,258,0);
     auto callout=[&](float yy,const wchar_t* lab,const std::wstring& fn,bool sel){
-        DrawText(g,lab,12,FontStyleRegular,sel?Violet():Muted(),RectF(cx-176,yy,92,16),StringAlignmentFar);
-        DrawText(g,fn,12,FontStyleBold,Bone(),RectF(cx-176,yy+17,92,16),StringAlignmentFar);
+        DrawText(g,lab,12,FontStyleRegular,sel?Violet():Muted(),RectF(cx-198,yy,104,16),StringAlignmentFar);
+        DrawText(g,fn,12,FontStyleBold,Bone(),RectF(cx-198,yy+17,104,16),StringAlignmentFar);
         Pen cp(sel?Color(160,139,92,246):Color(255,62,55,85),1);
-        g.DrawLine(&cp,cx-78,yy+12,cx-66,yy+12);
+        g.DrawLine(&cp,cx-90,yy+12,cx-80,yy+12);
     };
-    callout(cy+2,L"Lateral 1",ACTIONS[p.side1].label,true);
-    callout(cy+51,L"Lateral 2",ACTIONS[p.side2].label,false);
-    DrawText(g,L"DPI 1600 e cor do RGB",12,FontStyleRegular,Muted(),RectF(cx-140,cy+152,280,18),StringAlignmentCenter);
-    DrawText(g,L"no botao fisico do mouse",12,FontStyleRegular,Muted(),RectF(cx-140,cy+171,280,18),StringAlignmentCenter);
+    callout(cy-18,L"Lateral 1",ACTIONS[p.side1].label,true);
+    callout(cy+39,L"Lateral 2",ACTIONS[p.side2].label,false);
+    DrawText(g,L"DPI 1600 e cor do RGB",12,FontStyleRegular,Muted(),RectF(cx-140,cy+178,280,18),StringAlignmentCenter);
+    DrawText(g,L"no botão físico do mouse",12,FontStyleRegular,Muted(),RectF(cx-140,cy+197,280,18),StringAlignmentCenter);
 
     // direita
     float y=92;
@@ -548,7 +559,7 @@ static void PaintMain(Graphics& g,float W,float H){
         y+=58;
         DrawText(g,L"Este perfil entra sozinho quando o jogo abre.",13,FontStyleRegular,Muted(),RectF(panelX,y,panelW,20));
         y+=20;
-        DrawText(g,g_autoProfile?L"Troca automatica ligada.":L"Troca automatica desligada (Ajustes).",
+        DrawText(g,g_autoProfile?L"Troca automática ligada.":L"Troca automática desligada (Ajustes).",
                  13,FontStyleBold,Violet(),RectF(panelX,y,panelW,20));
         y+=36;
         // seletor de perfis em pilula
@@ -600,25 +611,25 @@ static void PaintMain(Graphics& g,float W,float H){
                  12,FontStyleRegular,Muted(),RectF(panelX,y+28,panelW,18));
         AddHit(panelX,y+28,panelW,20,H_PROCESS);
     } else if(g_page==1){
-        DrawText(g,L"Botoes",36,FontStyleRegular,Bone(),RectF(panelX,y,panelW,46),StringAlignmentNear,true); y+=56;
-        DrawText(g,L"Clique numa linha para trocar a acao do botao, no perfil "+p.name+L".",
+        DrawText(g,L"Botões",36,FontStyleRegular,Bone(),RectF(panelX,y,panelW,46),StringAlignmentNear,true); y+=56;
+        DrawText(g,L"Clique numa linha para trocar a ação do botão, no perfil "+p.name+L".",
                  13,FontStyleRegular,Muted(),RectF(panelX,y,panelW,36)); y+=44;
         Pen l2(LineC(),1); g.DrawLine(&l2,panelX,y,panelX+panelW,y);
         Row(g,panelX,y,panelW,L"Botao lateral 1 (frente)",ACTIONS[p.side1].label,L"trocar",H_SIDE1); y+=54;
-        Row(g,panelX,y,panelW,L"Botao lateral 2 (tras)",ACTIONS[p.side2].label,L"trocar",H_SIDE2); y+=70;
-        DrawText(g,L"DPI e cor do RGB ficam no botao fisico do mouse: nenhum programa",
+        Row(g,panelX,y,panelW,L"Botao lateral 2 (trás)",ACTIONS[p.side2].label,L"trocar",H_SIDE2); y+=70;
+        DrawText(g,L"DPI e cor do RGB ficam no botão físico do mouse: nenhum programa",
                  12,FontStyleRegular,Muted(),RectF(panelX,y,panelW,20)); y+=18;
-        DrawText(g,L"consegue mudar isso no KP-MU021. O resto e daqui.",12,FontStyleRegular,Muted(),RectF(panelX,y,panelW,20));
+        DrawText(g,L"consegue mudar isso no KP-MU021. O resto é daqui.",12,FontStyleRegular,Muted(),RectF(panelX,y,panelW,20));
     } else if(g_page==2){
         DrawText(g,L"Macros",36,FontStyleRegular,Bone(),RectF(panelX,y,panelW,46),StringAlignmentNear,true); y+=56;
-        DrawText(g,L"Sequencia de teclas com atrasos, do perfil "+p.name+L".",
+        DrawText(g,L"Sequência de teclas com atrasos, do perfil "+p.name+L".",
                  13,FontStyleRegular,Muted(),RectF(panelX,y,panelW,20)); y+=36;
         Pen l2(LineC(),1); g.DrawLine(&l2,panelX,y,panelX+panelW,y);
         Row(g,panelX,y,panelW,L"Nome da macro",p.macroName,L"editar",H_MACRONAME); y+=54;
         Row(g,panelX,y,panelW,L"Passos (tecla, atraso em ms, tecla...)",p.macroSteps,L"editar",H_MACROEDIT); y+=70;
         DrawText(g,L"Exemplo: 4,150,ctrl  =  aperta 4, espera 150 ms, aperta Ctrl.",
                  12,FontStyleRegular,Muted(),RectF(panelX,y,panelW,20)); y+=18;
-        DrawText(g,L"Para usar, ponha um botao lateral em \"Macro do perfil\" (aba Botoes).",
+        DrawText(g,L"Para usar, ponha um botão lateral em \"Macro do perfil\" (aba Botões).",
                  12,FontStyleRegular,Muted(),RectF(panelX,y,panelW,20));
     } else if(g_page==3){
         DrawText(g,L"Sensibilidade",36,FontStyleRegular,Bone(),RectF(panelX,y,panelW,46),StringAlignmentNear,true); y+=56;
@@ -638,7 +649,7 @@ static void PaintMain(Graphics& g,float W,float H){
         y+=56;
         DrawText(g,L"Para mira, DPI baixo no mouse (800 ou 1600) e sensibilidade",
                  12,FontStyleRegular,Muted(),RectF(panelX,y,panelW,20)); y+=18;
-        DrawText(g,L"ajustada aqui e dentro do jogo. Precisao do ponteiro: desligada.",
+        DrawText(g,L"ajustada aqui e dentro do jogo. Precisão do ponteiro: desligada.",
                  12,FontStyleRegular,Muted(),RectF(panelX,y,panelW,20));
     } else if(g_page==4){
         DrawText(g,L"Rodinha",36,FontStyleRegular,Bone(),RectF(panelX,y,panelW,46),StringAlignmentNear,true); y+=56;
@@ -649,11 +660,11 @@ static void PaintMain(Graphics& g,float W,float H){
     } else {
         DrawText(g,L"Ajustes",36,FontStyleRegular,Bone(),RectF(panelX,y,panelW,46),StringAlignmentNear,true); y+=56;
         Pen l2(LineC(),1); g.DrawLine(&l2,panelX,y,panelX+panelW,y);
-        Row(g,panelX,y,panelW,L"Troca automatica de perfil",g_autoProfile?L"Ligada":L"Desligada",L"alternar",H_AUTOPROF); y+=54;
-        Row(g,panelX,y,panelW,L"Iniciar com o Windows",AutostartOn()?L"Sim":L"Nao",L"alternar",H_AUTOSTART); y+=54;
-        const wchar_t* um[]={L"Desligado",L"So avisar",L"Automatico"};
-        Row(g,panelX,y,panelW,L"Atualizacao pelo GitHub",um[g_updateMode],L"trocar",H_UPDMODE); y+=54;
-        Row(g,panelX,y,panelW,L"Versao atual",VERSION,L"verificar agora",H_CHECKNOW); y+=66;
+        Row(g,panelX,y,panelW,L"Troca automática de perfil",g_autoProfile?L"Ligada":L"Desligada",L"alternar",H_AUTOPROF); y+=54;
+        Row(g,panelX,y,panelW,L"Iniciar com o Windows",AutostartOn()?L"Sim":L"Não",L"alternar",H_AUTOSTART); y+=54;
+        const wchar_t* um[]={L"Desligado",L"Só avisar",L"Automático"};
+        Row(g,panelX,y,panelW,L"Atualização pelo GitHub",um[g_updateMode],L"trocar",H_UPDMODE); y+=54;
+        Row(g,panelX,y,panelW,L"Versão atual",VERSION,L"verificar agora",H_CHECKNOW); y+=66;
         if(!g_updateMsg.empty())
             DrawText(g,g_updateMsg,12,FontStyleRegular,Violet(),RectF(panelX,y,panelW,44));
     }
@@ -755,6 +766,7 @@ static bool PromptText(const wchar_t* title,const wchar_t* label,const std::wstr
     HWND dlg=CreateWindowExW(WS_EX_TOPMOST,L"VelkynsMousePrompt",title,
         WS_POPUP|WS_CAPTION|WS_SYSMENU,pr.left+(pr.right-pr.left-w)/2,pr.top+(pr.bottom-pr.top-h)/2,
         w,h,g_hwnd,nullptr,g_inst,nullptr);
+    DarkTitle(dlg);
     HFONT font=CreateFontW(-15,0,0,0,FW_NORMAL,FALSE,FALSE,FALSE,DEFAULT_CHARSET,
         OUT_DEFAULT_PRECIS,CLIP_DEFAULT_PRECIS,CLEARTYPE_QUALITY,DEFAULT_PITCH,L"Segoe UI");
     HWND lab=CreateWindowW(L"STATIC",label,WS_CHILD|WS_VISIBLE,24,18,w-48,22,dlg,nullptr,g_inst,nullptr);
@@ -919,6 +931,7 @@ int WINAPI wWinMain(HINSTANCE inst,HINSTANCE,LPWSTR cmd,int){
     int x=(GetSystemMetrics(SM_CXSCREEN)-W)/2, y=(GetSystemMetrics(SM_CYSCREEN)-H)/2;
     g_hwnd=CreateWindowExW(0,L"VelkynsMouse",L"Velkyns Mouse",
         WS_OVERLAPPED|WS_CAPTION|WS_SYSMENU|WS_MINIMIZEBOX,x,y,W,H,nullptr,nullptr,inst,nullptr);
+    DarkTitle(g_hwnd);
     // bandeja
     g_tray.cbSize=sizeof(g_tray); g_tray.hWnd=g_hwnd; g_tray.uID=1;
     g_tray.uFlags=NIF_ICON|NIF_MESSAGE|NIF_TIP;
@@ -926,7 +939,7 @@ int WINAPI wWinMain(HINSTANCE inst,HINSTANCE,LPWSTR cmd,int){
     g_tray.hIcon=LoadIconW(inst,MAKEINTRESOURCEW(1));
     wcscpy_s(g_tray.szTip,L"Velkyns Mouse");
     g_trayAdded=Shell_NotifyIconW(NIM_ADD,&g_tray)!=FALSE;
-    // hook global dos botoes laterais e rodinha
+    // hook global dos botões laterais e rodinha
     g_hook=SetWindowsHookExW(WH_MOUSE_LL,MouseHook,inst,0);
     ApplySensitivity();
     SetTimer(g_hwnd,2,500,nullptr);
