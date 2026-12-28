@@ -1,7 +1,7 @@
-# Velkyns Mouse 1.1.1
+# Velkyns Mouse 2.0.0
 
 Configurador autoral para o mouse **Knup KP-MU021**, feito para o Julio.
-Escuro, misterioso e moderno: preto e osso, com violeta só onde indica função.
+Central de configurações com navegação lateral (Visão geral, Sensibilidade, Botões, Iluminação, Perfis e Configurações), fundo #101116 e lavanda #B8A7FF, seguindo a referência de design do Julio.
 
 ## O que ele faz
 
@@ -12,11 +12,12 @@ Escuro, misterioso e moderno: preto e osso, com violeta só onde indica função
   Clique numa linha para trocar a ação.
 - **Macros**: sequência de teclas com atrasos, ex.: `4,150,ctrl`
   (aperta 4, espera 150 ms, aperta Ctrl).
-- **Sensibilidade fina** por perfil (velocidade do ponteiro do Windows).
+- **Sensibilidade**: os seis níveis de DPI (400 a 7.200) como referência visual, separados da **sensibilidade fina** por perfil (velocidade do ponteiro do Windows), que o app aplica de verdade.
 - **Rodinha configurável** por perfil: padrão, volume, zoom ou página.
 - Mora na **bandeja** do Windows, leve (C++ nativo, sem framework pesado),
   com opção de iniciar junto com o Windows.
-- **Animação de inicialização** autoral curta, menos de 1 s, sem piscar e sem tela preta depois; interface viva e suave, com hover, pílulas deslizando, transições curtas e o botão lateral acendendo no desenho ao apertar o físico.
+- **Animação de inicialização** autoral curta, menos de 1 s, sem piscar e sem tela preta depois, combinando com a visão geral; interface viva e suave, com hover, seleção deslizando, transições curtas e o botão lateral acendendo no desenho ao apertar o físico.
+- **Iluminação**: prévia do efeito RGB como referência visual (Ciclo RGB, cor fixa ou desligado).
 - **Atualizador automático** pelo GitHub Releases
   (`eVelkyns/velkyns-mouse`): modos automático, só avisar ou desligado,
   botão "verificar agora", conferência de hash SHA256 antes de instalar
