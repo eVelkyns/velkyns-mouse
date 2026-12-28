@@ -1,4 +1,4 @@
-// Velkyns Mouse 1.1.1 - instalador próprio (visual dark, feito do zero)
+// Velkyns Mouse 2.0.0 - instalador próprio (visual dark, feito do zero)
 // Instala por usuario em %LOCALAPPDATA%\VelkynsMouse, sem admin.
 // Se executado como "Desinstalar.exe" (ou /uninstall), desinstala com a mesma cara.
 #define WINVER 0x0A00
@@ -24,7 +24,7 @@ static void DarkTitle(HWND h){
 #include <algorithm>
 #include <cmath>
 using namespace Gdiplus;
-static const wchar_t* VERSION = L"1.1.1";
+static const wchar_t* VERSION = L"2.0.0";
 static HINSTANCE g_inst=nullptr; static HWND g_hwnd=nullptr;
 static int g_page=0;          // 0 boas-vindas/opcoes, 1 instalando, 2 concluido, 3 desinstalar
 static double g_progress=0;   // 0..1 animado
@@ -33,7 +33,13 @@ static bool g_optDesktop=true, g_optAutostart=false, g_optOpen=true;
 static bool g_uninstall=false, g_failed=false;
 static int g_hover=-1;
 static const int W=680, H=470;
-static Color Accent(int a=255){ return Color(a,167,139,250); }
+static Color Accent(int a=255){ return Color(a,184,167,255); }   // lavanda #B8A7FF
+static Color CBg(int a=255){ return Color(a,16,17,22); }
+static Color CSurf(int a=255){ return Color(a,27,29,39); }
+static Color CElev(int a=255){ return Color(a,36,38,51); }
+static Color CLine(int a=255){ return Color(a,50,53,68); }
+static Color CText(int a=255){ return Color(a,243,242,248); }
+static Color CSub(int a=255){ return Color(a,173,176,196); }
 
 static std::wstring Known(int csidl){ wchar_t p[MAX_PATH]; SHGetFolderPathW(nullptr,csidl,nullptr,0,p); return p; }
 static std::wstring InstallDir(){ return Known(CSIDL_LOCAL_APPDATA)+L"\\VelkynsMouse"; }
@@ -133,26 +139,24 @@ static std::vector<Btn> g_btns;
 static void DrawButton(Graphics& g,const Btn& b,bool hover){
     GraphicsPath* p=RoundRect(b.x,b.y,b.w,b.h,13);
     if(b.primary){
-        LinearGradientBrush br(PointF(b.x,b.y),PointF(b.x,b.y+b.h),
-            hover?Color(255,183,166,245):Accent(255), Color(255,109,40,217));
-        g.FillPath(&br,p);
-        Pen pen(Color(120,255,255,255),1.0f); g.DrawPath(&pen,p);
+        SolidBrush br(hover?Color(255,62,52,94):Color(255,52,43,89)); g.FillPath(&br,p);
+        Pen pen(Accent(255),1.2f); g.DrawPath(&pen,p);
     } else {
-        SolidBrush br(hover?Color(255,58,58,72):Color(255,40,40,52)); g.FillPath(&br,p);
-        Pen pen(Color(70,255,255,255),1.0f); g.DrawPath(&pen,p);
+        SolidBrush br(hover?Color(255,44,46,62):CElev()); g.FillPath(&br,p);
+        Pen pen(CLine(),1.0f); g.DrawPath(&pen,p);
     }
     delete p;
-    Text(g,b.label,15.5f,FontStyleBold,Color(255,255,255,255),RectF(b.x,b.y,b.w,b.h),StringAlignmentCenter);
+    Text(g,b.label,15,FontStyleBold,b.primary?Accent():CText(),RectF(b.x,b.y,b.w,b.h),StringAlignmentCenter);
 }
 static void DrawCheck(Graphics& g,float x,float y,const std::wstring& label,bool on,bool hover){
     GraphicsPath* box=RoundRect(x,y,24,24,7);
-    if(on){ LinearGradientBrush br(PointF(x,y),PointF(x,y+24),Accent(255),Color(255,109,40,217));
-        g.FillPath(&br,box); }
-    else { SolidBrush br(hover?Color(255,58,58,72):Color(255,40,40,52)); g.FillPath(&br,box);
-        Pen pen(Color(90,255,255,255),1.0f); g.DrawPath(&pen,box); }
+    if(on){ SolidBrush br(Color(255,52,43,89)); g.FillPath(&br,box);
+        Pen pen(Accent(255),1.2f); g.DrawPath(&pen,box); }
+    else { SolidBrush br(hover?Color(255,44,46,62):CElev()); g.FillPath(&br,box);
+        Pen pen(CLine(),1.0f); g.DrawPath(&pen,box); }
     delete box;
-    if(on) Text(g,L"✓",16,FontStyleBold,Color(255,255,255,255),RectF(x,y,24,24),StringAlignmentCenter);
-    Text(g,label,15,FontStyleRegular,Color(255,240,240,245),RectF(x+38,y-2,460,28));
+    if(on) Text(g,L"✓",16,FontStyleBold,Accent(),RectF(x,y,24,24),StringAlignmentCenter);
+    Text(g,label,15,FontStyleRegular,CText(),RectF(x+38,y-2,460,28));
 }
 static void Paint(HWND hwnd){
     RECT rc; GetClientRect(hwnd,&rc);
@@ -162,20 +166,14 @@ static void Paint(HWND hwnd){
     {
         Graphics g(mem); g.SetSmoothingMode(SmoothingModeAntiAlias);
         g.SetTextRenderingHint(TextRenderingHintAntiAlias);
-        LinearGradientBrush bg(PointF(0,0),PointF(0,(float)H),Color(255,28,28,37),Color(255,13,13,18));
-        g.FillRectangle(&bg,0,0,W,H);
-        // halo vermelho suave atras do logo
-        for(int i=5;i>=1;i--){
-            SolidBrush halo(Color(14,139,92,246));
-            g.FillEllipse(&halo,64.0f-i*16,44.0f-i*16,72.0f+i*32,72.0f+i*32);
-        }
-        // logo V
+        SolidBrush bg(CBg()); g.FillRectangle(&bg,0,0,W,H);
+        // logo V no quadrado lavanda escuro, como na referência
         GraphicsPath* lp=RoundRect(64,44,72,72,20);
-        LinearGradientBrush lg(PointF(64,44),PointF(136,116),Color(255,183,166,245),Color(255,76,29,149));
-        g.FillPath(&lg,lp);
-        Pen lpen(Color(140,255,255,255),1.0f); g.DrawPath(&lpen,lp); delete lp;
-        Text(g,L"V",44,FontStyleBold,Color(255,255,255,255),RectF(64,44,72,72),StringAlignmentCenter);
-        Color text(255,246,246,249), sub(255,168,170,184);
+        SolidBrush lg(Color(255,52,43,89)); g.FillPath(&lg,lp);
+        Pen lpen(CLine(),1.0f); g.DrawPath(&lpen,lp); delete lp;
+        { PointF v[]={PointF(78,64),PointF(100,98),PointF(122,64),PointF(110,64),PointF(100,80),PointF(90,64)};
+          SolidBrush vf(Accent()); g.FillPolygon(&vf,v,6); }
+        Color text=CText(), sub=CSub();
         g_btns.clear();
         if(g_page==3){ // desinstalar
             Text(g,L"Desinstalar o Velkyns Mouse?",27,FontStyleBold,text,RectF(160,52,480,40));
@@ -184,23 +182,28 @@ static void Paint(HWND hwnd){
             g_btns.push_back({W-166,H-84,150,46,L"Desinstalar",3,true});
         } else if(g_page==0){
             Text(g,L"Velkyns Mouse",32,FontStyleBold,text,RectF(160,48,460,44));
-            Text(g,L"Versão "+std::wstring(VERSION)+L"  •  o ritual do clique, do seu jeito",
+            Text(g,L"Versão "+std::wstring(VERSION)+L"  ·  central do seu KNUP KP-MU021",
                  15,FontStyleRegular,sub,RectF(160,94,480,26));
-            // mini previa da dock
-            float dx=64,dy=142,dw=W-128,dh=78;
-            GraphicsPath* dp=RoundRect(dx,dy,dw,dh,30);
-            LinearGradientBrush dg(PointF(dx,dy),PointF(dx,dy+dh),Color(235,46,46,58),Color(235,16,16,22));
+            // painel de prévia como na visão geral
+            float dx=64,dy=142,dw=W-128,dh=84;
+            GraphicsPath* dp=RoundRect(dx,dy,dw,dh,16);
+            LinearGradientBrush dg(PointF(dx,dy),PointF(dx+dw,dy+dh),Color(255,39,36,60),CSurf());
             g.FillPath(&dg,dp);
-            Pen dpen(Color(110,255,255,255),1.0f); g.DrawPath(&dpen,dp); delete dp;
-            const wchar_t* glyphs[7]={L"\u263D",L"",L"",L"\u25CF",L"",L"",L"\u01A7"};
-            Color cols[7]={Color(255,36,33,50),Color(255,36,33,50),Color(255,36,33,50),Color(255,167,139,250),Color(255,36,33,50),Color(255,36,33,50),Color(255,237,234,227)};
-            for(int i=0;i<7;i++){
-                float ix=dx+dw/2+(i-3)*72-26, iy=dy+13;
-                GraphicsPath* ip=RoundRect(ix,iy,52,52,16);
-                SolidBrush ib(cols[i]); g.FillPath(&ib,ip); delete ip;
-                Text(g,glyphs[i],22,FontStyleBold,Color(255,237,234,227),RectF(ix,iy,52,52),StringAlignmentCenter);
-                if(i==1||i==3){ SolidBrush dot(Color(255,245,245,248)); g.FillEllipse(&dot,ix+23,dy+dh-9,6.0f,6.0f); }
-            }
+            Pen dpen(CLine(),1.0f); g.DrawPath(&dpen,dp); delete dp;
+            { float mx=dx+52,my=dy+10,mw=42,mh=64;
+              GraphicsPath* mp=RoundRect(mx,my,mw,mh,20);
+              LinearGradientBrush mg(PointF(mx,my),PointF(mx+mw,my+mh),Color(255,98,102,121),Color(255,23,25,34));
+              g.FillPath(&mg,mp); delete mp;
+              GraphicsPath* wp=RoundRect(mx+mw/2-3,my+9,6,15,3);
+              SolidBrush wf(Accent()); g.FillPath(&wf,wp); delete wp;
+              LinearGradientBrush rgb(PointF(mx,0),PointF(mx+mw,0),Color(255,104,224,229),Color(255,255,200,132));
+              rgb.SetInterpolationColors((Color[]){Color(255,104,224,229),Color(255,136,169,255),
+                  Color(255,167,149,255),Color(255,255,200,132)},(REAL[]){0,0.33f,0.65f,1},4);
+              Pen rp(&rgb,3.5f); rp.SetLineCap(LineCapRound,LineCapRound,DashCapRound);
+              GraphicsPath strip; strip.AddArc(mx+3,my+mh-18,mw-6,26.0f,15.0f,150.0f);
+              g.DrawPath(&rp,&strip); }
+            Text(g,L"KNUP KP-MU021",17,FontStyleBold,text,RectF(dx+116,dy+14,360,24));
+            Text(g,L"7 botões  ·  7.200 DPI  ·  RGB  ·  USB com fio",14,FontStyleRegular,sub,RectF(dx+116,dy+44,420,22));
             Text(g,L"Perfis por jogo, botões laterais, macros e sensibilidade. Instala só para você, em:",14.5f,FontStyleRegular,sub,RectF(64,238,W-128,24));
             Text(g,InstallDir(),14.5f,FontStyleBold,text,RectF(64,262,W-128,24));
             DrawCheck(g,64,306,L"Criar atalho na área de trabalho",g_optDesktop,g_hover==10);
@@ -217,12 +220,12 @@ static void Paint(HWND hwnd){
                  15.5f,FontStyleRegular,sub,RectF(160,102,480,26));
             float bx=64,by=250,bw=W-128,bh=16;
             GraphicsPath* track=RoundRect(bx,by,bw,bh,8);
-            SolidBrush tb(Color(255,48,48,60)); g.FillPath(&tb,track); delete track;
+            SolidBrush tb(CElev()); g.FillPath(&tb,track); delete track;
             if(g_progress>0.005){
                 GraphicsPath* fill=RoundRect(bx,by,(float)(bw*g_progress),bh,8);
-                LinearGradientBrush fb(PointF(bx,by),PointF(bx+bw,by),Accent(255),Color(255,226,214,255));
+                SolidBrush fb(Accent());
                 g.FillPath(&fb,fill); delete fill;
-                SolidBrush glow(Color(90,255,255,255));
+                SolidBrush glow(Color(90,184,167,255));
                 g.FillEllipse(&glow,bx+(float)(bw*g_progress)-8,by-4,16.0f,24.0f);
             }
             wchar_t pct[16]; swprintf(pct,16,L"%d%%",(int)(g_progress*100));
@@ -246,8 +249,8 @@ static void Paint(HWND hwnd){
             g_btns.push_back({W-166,H-84,150,46,L"Concluir",4,true});
         }
         for(size_t i=0;i<g_btns.size();i++) DrawButton(g,g_btns[i],g_hover==(int)i);
-        Text(g,L"Velkyns Mouse "+std::wstring(VERSION)+L" — misterioso, moderno e organizado",
-             12,FontStyleRegular,Color(255,120,122,136),RectF(64,H-52,380,20));
+        Text(g,L"Velkyns Mouse "+std::wstring(VERSION)+L" — central de configurações do KP-MU021",
+             12,FontStyleRegular,Color(255,130,134,156),RectF(64,H-52,380,20));
     }
     BitBlt(dc,0,0,rc.right,rc.bottom,mem,0,0,SRCCOPY);
     SelectObject(mem,old); DeleteObject(hb); DeleteDC(mem); ReleaseDC(hwnd,dc);
