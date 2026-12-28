@@ -19,7 +19,7 @@ jobs:
       - name: Gerar icone
         run: python3 tools/make_icon.py
       - name: Compilar app e instalador
-        run: ./build.sh
+        run: sh build.sh
       - name: Gerar hash do instalador
         run: cd dist && sha256sum VelkynsMouse-Instalador.exe > VelkynsMouse-Instalador.exe.sha256
       - name: Publicar artefatos do build
